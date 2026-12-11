@@ -9,6 +9,7 @@ grep -rl '<关键词>' docs/bugfix/detail/
 
 | 日期 | 症状标签 | 现象（一句话） | 根因（关键词） | 状态 | 最后更新 | 详情 |
 |------|---------|--------------|--------------|------|---------|------|
+| 2026-12-12 | `Go` `指针` `panic守卫` | runBisync 裸解引用新增的 PullConfig.UseServerModTime *bool，绕过 setDefaults 直接构造 Site 的调用方会使无 recover 的调度 goroutine panic 整个进程（审查发现潜伏缺陷，非线上故障） | 指针三态字段的非 nil 只靠「生产路径必经 setDefaults 归一」的调用距离约定，无代码级不变量保障 | 已修复 | 2026-12-12 | — |
 | 2026-12-11 | `rclone` `bisync` `删除不传播` | 反向通路每轮都做全量 merge，本地删除永远推不到 OSS | Options.ResyncMode=PreferNewer 触发 setResyncDefaults 反向强制 Resync=true | `待验证` | 2026-12-11 | [detail/…](detail/2026-12-11-bisync-forced-resync-no-deletion.md) |
 | 2026-12-11 | `rclone` `bisync` `僵尸锁` | 进程崩溃后 bisync 每轮报 prior lock file found，永久不自愈 | MaxLock 默认 0 = basicallyforever，锁永不过期 | `待验证` | 2026-12-11 | — |
 | 2026-12-11 | `watcher` `rclone` `同步停摆` | 反向通路拉起后，正向实时上传偶尔整体停掉且不报错 | event goroutine 遇 ENOENT 直接 return；无缓冲 siteStopperChan 令 SIGTERM 处理阻塞 | `待验证` | 2026-12-11 | [detail/…](detail/2026-12-11-watcher-death-and-sigterm.md) |
