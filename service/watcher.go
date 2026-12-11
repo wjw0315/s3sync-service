@@ -36,6 +36,9 @@ func watch(site *Site, uploadCh chan<- UploadCFG,
 	w.FilterOps(watcher.Create, watcher.Write, watcher.Remove, watcher.Rename, watcher.Move)
 
 	go func() {
+		// 任何退出路径都必须 Done：否则 stopWorkers 向无缓冲
+		// siteStopperChan 发送时会永久阻塞，SIGTERM 关机挂死
+		defer wg.Done()
 		for {
 			select {
 			case event := <-w.Event:
@@ -55,10 +58,14 @@ func watch(site *Site, uploadCh chan<- UploadCFG,
 						} else if fmt.Sprint(event.Op) == "RENAME" || fmt.Sprint(event.Op) == "MOVE" {
 							// Upload the new object with new name/path
 							uploadCh <- UploadCFG{filepath, site, "upload"}
-							// remove the old object
-							oldFilepath := fmt.Sprint(event.OldPath)
-							removedS3Key := generateS3Key(site.BucketPath, site.LocalPath, oldFilepath)
-							uploadCh <- UploadCFG{removedS3Key, site, "delete"}
+							// 旧 key 的删除同样受 RetireDeleted 控制（默认 false，删除职责归 bisync）。
+							// 否则 bisync 冲突裁决把本地输家改名为 name.conflict1 时，
+							// watcher 会删掉 OSS 上刚胜出的 name —— 另一台机器的最新版本。
+							if site.RetireDeleted {
+								oldFilepath := fmt.Sprint(event.OldPath)
+								removedS3Key := generateS3Key(site.BucketPath, site.LocalPath, oldFilepath)
+								uploadCh <- UploadCFG{removedS3Key, site, "delete"}
+							}
 						} else {
 							// A shorthand workaround for skipping symlinks from processing
 							if event.FileInfo.Mode().Type() == fs.ModeSymlink {
@@ -66,7 +73,10 @@ func watch(site *Site, uploadCh chan<- UploadCFG,
 							} else {
 								err := fileWatcher(site, uploadCh, filepath)
 								if err != nil {
-									return
+									// 单个事件失败绝不能停掉 watcher：rclone 下载先写
+									// *.partial 再 rename，CREATE 事件处理时文件已消失（ENOENT），
+									// 这是反向通路的常态，跳过后继续等下一个事件。
+									logger.Debugf("skipping event for %s: %v", filepath, err)
 								}
 							}
 						}
@@ -79,7 +89,6 @@ func watch(site *Site, uploadCh chan<- UploadCFG,
 			case <-w.Closed:
 				return
 			case <-siteStopperChan:
-				wg.Done()
 				return
 			}
 		}

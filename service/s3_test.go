@@ -19,10 +19,14 @@
 package service
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/bxcodec/faker/v3"
+	"github.com/ncw/swift/v2"
 )
 
 type generateS3KeyTest struct {
@@ -104,5 +108,43 @@ func TestGetObjectSize(t *testing.T) {
 				"got", size,
 			)
 		}
+	}
+}
+
+func TestMtimeMetadata(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "meta.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := mtimeMetadata(file)
+	if m == nil {
+		t.Fatal("mtimeMetadata 应返回非 nil map")
+	}
+	// 回归：必须与 rclone s3 后端对齐——键 "mtime"，值 swift 定点秒。
+	// 曾用 epoch 纳秒，rclone 解析溢出后静默回退 LastModified，防乒乓机制失效。
+	want := swift.TimeToFloatString(fi.ModTime())
+	if m["mtime"] != want {
+		t.Errorf("mtime 元数据错误: want %q, got %q", want, m["mtime"])
+	}
+	if _, ok := m["Mtime"]; ok {
+		t.Error("不应使用大写键 Mtime（rclone metaMtime 为小写 mtime）")
+	}
+	// 能被 rclone 的解析器往返还原
+	got, err := swift.FloatStringToTime(m["mtime"])
+	if err != nil {
+		t.Fatalf("rclone 侧解析失败: %v", err)
+	}
+	if !got.Equal(fi.ModTime().Truncate(time.Millisecond)) && !got.Equal(fi.ModTime()) {
+		t.Errorf("往返还原时间不一致: want %v, got %v", fi.ModTime(), got)
+	}
+
+	if m := mtimeMetadata(filepath.Join(dir, "nonexistent")); m != nil {
+		t.Errorf("文件不存在时应返回 nil, got %v", m)
 	}
 }

@@ -110,5 +110,52 @@ sites:
 | exclusions | List of regex filters for exclusions, please consult with [Go regex syntax](https://github.com/google/re2/wiki/Syntax) for more details | n/a | no |
 | inclusions | List of regex filters for inclusions, please consult with [Go regex syntax](https://github.com/google/re2/wiki/Syntax) for more details, **`exclusions` have higher priority.** | `[".*"]` | no |
 | s3_ops_retries | Number of retries for upload and delete operations | `global.s3_ops_retries` | no |
+| pull | Reverse path (OSS → local) reconciliation, see below | disabled | no |
+
+---
+
+# Pull (reverse path) options
+
+The optional `pull` block on a site runs `rclone bisync` on a fixed schedule to reconcile
+the bucket back into `local_path` (downloads, renames and deletion propagation). Requires an
+**absolute** `local_path` that already exists. Site credentials and `bucket`/`bucket_path`
+are reused; they are passed to rclone through environment variables, so nothing secret is
+written to disk or into logs. Deletions removed on the bucket are reflected locally and vice
+versa; `retire_deleted` stays `false` (deletion is owned by bisync, not the push path).
+
+```yaml
+sites:
+  - name: JiaweiWu
+    local_path: /Users/you/vault
+    bucket: my-bucket
+    bucket_path: vault
+    pull:
+      enabled: true
+      interval: 30m
+      offset: 0
+      workdir: ~/.local/state/s3sync-service/bisync/JiaweiWu
+```
+
+| Variable | Description | Default | Required |
+|----------|-------------|---------|----------|
+| enabled | Enable the reverse path for this site | `false` | no |
+| interval | Reconciliation period (Go duration, e.g. `30m`) | `30m` | no |
+| offset | Phase offset inside the interval, used to stagger two machines off the same bucket (Pro `0`, Air `15m`) | `0` | no |
+| resync | Run one full `bisync --resync` round to (re)build the snapshot baseline, then disable it again | `false` | no |
+| dry_run | Pass `--dry-run` through to rclone: report the diff, change nothing | `false` | no |
+| max_delete_pct | Maximum percentage of files a single round may delete before aborting (rclone semantics — a **percentage**, `0`–`100`; values above 100 are clamped to 50 with a warning) | `50` | no |
+| workdir | bisync snapshot and lock directory. **Must live outside the synced tree** or the push path will upload it | `~/.local/state/s3sync-service/bisync/<site>` | no |
+| filter_rules | Manual rclone filter lines used verbatim (first match wins, `- pattern` excludes). Use as a fallback when your `exclusions`/`inclusions` regex cannot be translated to globs | derived from `exclusions`/`inclusions` | no |
+
+Notes:
+
+- `exclusions`/`inclusions` are translated to rclone glob rules; regex constructs that have no
+  safe glob equivalent (`*+(){}|^?\` or unbalanced brackets) are dropped with a warning. Any
+  untranslatable inclusion disables the whole inclusion group and falls back to exclusions-only.
+- Changing the translated filter set invalidates the bisync snapshot: set `resync: true`, run one
+  round, then turn it off and restart the service to apply.
+- The scheduler captures the site config at load time. After `/reload`, the pull settings
+  (credentials, filters, interval, offset) keep their old values — restart the service to change them.
+- A stale bisync lock expires after 2 hours, so a crash cannot wedge the schedule forever.
 
 ---

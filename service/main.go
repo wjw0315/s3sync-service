@@ -19,6 +19,7 @@
 package service
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -305,6 +306,10 @@ func syncSites(config *Config, uploadCh chan<- UploadCFG,
 			site.getS3Session()
 			// Watch directory for realtime sync
 			go watch(&site, uploadCh, siteStopperChan)
+			// 反向调和通路（bisync）：同进程错峰调度（ADR-0001~0005）
+			if site.Pull.Enabled {
+				site.startPullScheduler(context.Background())
+			}
 			// Fetch S3 objects
 			awsItems, err := site.getAwsS3ItemMap()
 			if err != nil {

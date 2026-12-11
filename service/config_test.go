@@ -86,6 +86,12 @@ sites:
   s3_ops_retries: 5
   inclusions:
   - test
+  pull:
+    enabled: true
+    interval: 30m
+    offset: 15m
+    max_delete_pct: 50
+    workdir: /tmp/bisync-test
 `,
 			true,
 		},

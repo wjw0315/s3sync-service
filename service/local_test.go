@@ -19,6 +19,12 @@
 package service
 
 import (
+	"crypto/md5"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -78,5 +84,73 @@ func TestCompareChecksum(t *testing.T) {
 				"got", result,
 			)
 		}
+	}
+}
+
+// ossMultipartETag 按独立实现计算 OSS 分片上传 ETag：
+// 各 5MiB 分片 MD5 → 大写 hex 串拼接 → 整体 MD5 → 大写 hex + "-<parts>"
+func ossMultipartETag(t *testing.T, data []byte) string {
+	t.Helper()
+	partSize := int64(5 * 1024 * 1024)
+	var hexConcat strings.Builder
+	parts := 0
+	for start := int64(0); start < int64(len(data)); start += partSize {
+		end := start + partSize
+		if end > int64(len(data)) {
+			end = int64(len(data))
+		}
+		sum := md5.Sum(data[start:end])
+		hexConcat.WriteString(strings.ToUpper(hex.EncodeToString(sum[:])))
+		parts++
+	}
+	total := md5.Sum([]byte(hexConcat.String()))
+	return strings.ToUpper(hex.EncodeToString(total[:])) + "-" + strconv.Itoa(parts)
+}
+
+func writeTempFile(t *testing.T, data []byte) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "testdata.bin")
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// 钉死补丁后的分片 ETag 数学：>16MiB 文件按 OSS 大写 hex 拼接规则匹配
+func TestCompareChecksumMultipartOSSETag(t *testing.T) {
+	data := make([]byte, 17*1024*1024+123)
+	for i := range data {
+		data[i] = byte(i * 31)
+	}
+	file := writeTempFile(t, data)
+	expected := ossMultipartETag(t, data)
+
+	if result := CompareChecksum(file, expected, &Site{}); result != "" {
+		t.Errorf("大写 multipart ETag 应匹配, got %q (expected %s)", result, expected)
+	}
+	if result := CompareChecksum(file, strings.ToLower(expected), &Site{}); result != "" {
+		t.Errorf("小写 ETag 也应匹配（EqualFold）, got %q", result)
+	}
+	tampered := strings.Replace(expected, "-", "deadbeef-", 1)
+	if result := CompareChecksum(file, tampered, &Site{}); result == "" {
+		t.Errorf("篡改 ETag 应判不匹配, got match (%s)", tampered)
+	}
+}
+
+// 钉死 <16MiB 单 PUT 文件：整文件单分片、无 -N 后缀、任意大小写匹配
+func TestCompareChecksumSubThresholdSinglePart(t *testing.T) {
+	data := make([]byte, 6*1024*1024+7)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	file := writeTempFile(t, data)
+	sum := md5.Sum(data)
+	expected := hex.EncodeToString(sum[:])
+
+	if result := CompareChecksum(file, strings.ToUpper(expected), &Site{}); result != "" {
+		t.Errorf("单 PUT 大写 ETag 应匹配, got %q (expected %s)", result, expected)
+	}
+	if result := CompareChecksum(file, expected, &Site{}); result != "" {
+		t.Errorf("单 PUT 小写 ETag 应匹配, got %q", result)
 	}
 }

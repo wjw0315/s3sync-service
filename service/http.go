@@ -37,6 +37,7 @@ type InfoResponse struct {
 	UPLOADWORKERS   int
 	CHECKSUMWORKERS int
 	LOGLEVEL        string
+	PULL            map[string]PullStatusSnapshot
 }
 
 // ReloadResponse defines info response data
@@ -116,6 +117,17 @@ func infoHandler(res http.ResponseWriter, req *http.Request) {
 	var err error
 	var js []byte
 
+	// 持锁快照后再序列化：调度 goroutine 会并发写这些字段
+	pulls := make(map[string]PullStatusSnapshot)
+	for _, site := range config.Sites {
+		if site.Pull.Enabled {
+			pulls[site.Name] = GetPullStatus(site.Name).snapshot()
+		}
+	}
+	if len(pulls) == 0 {
+		pulls = nil
+	}
+
 	info := InfoResponse{
 		version,
 		startupTime,
@@ -124,6 +136,7 @@ func infoHandler(res http.ResponseWriter, req *http.Request) {
 		config.UploadWorkers,
 		config.ChecksumWorkers,
 		config.LogLevel,
+		pulls,
 	}
 
 	js, err = json.Marshal(info)

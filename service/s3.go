@@ -34,6 +34,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/ncw/swift/v2"
 )
 
 // Site is a set of options for backing up data to S3
@@ -52,6 +53,7 @@ type Site struct {
 	Inclusions      []string      `yaml:",flow"`
 	WatchInterval   time.Duration `yaml:"watch_interval"`
 	S3OpsRetries    int           `yaml:"s3_ops_retries"`
+	Pull            PullConfig    `yaml:"pull" faker:"-"`
 	client          *s3.Client
 }
 
@@ -93,10 +95,11 @@ func (site *Site) getS3Session() {
 	site.client = s3Client
 }
 
-func (site *Site) getObjectSize(s3Key string) int64 {
+func (site *Site) getObjectMeta(s3Key string) (int64, string) {
 	size := int64(0)
+	etag := ""
 
-	// Get object size
+	// Get object size and ETag in one HEAD call
 	obj, err := site.client.HeadObject(context.TODO(), &s3.HeadObjectInput{
 		Bucket: aws.String(site.Bucket),
 		Key:    aws.String(s3Key),
@@ -104,9 +107,32 @@ func (site *Site) getObjectSize(s3Key string) int64 {
 
 	if err == nil {
 		size = *obj.ContentLength
+		if obj.ETag != nil {
+			etag = strings.Trim(*obj.ETag, "\"")
+		}
 	}
 
+	return size, etag
+}
+
+func (site *Site) getObjectSize(s3Key string) int64 {
+	size, _ := site.getObjectMeta(s3Key)
 	return size
+}
+
+// mtimeMetadata 构造携带本地 mtime 的对象元数据，使反向同步引擎
+// (rclone) 看到的远端 modtime 与本地一致。
+//
+// 必须与 rclone S3 后端逐字节对齐：键名 metaMtime = "mtime"，
+// 值格式为 swift 定点秒（TimeToFloatString，"1733900000.123"）。
+// 写成 epoch 纳秒整数会让 FloatStringToTime 解析溢出 → 静默回退
+// LastModified → ADR-0002 的防乒乓机制失效。
+func mtimeMetadata(file string) map[string]string {
+	fi, err := os.Stat(file)
+	if err != nil {
+		return nil
+	}
+	return map[string]string{"mtime": swift.TimeToFloatString(fi.ModTime())}
 }
 
 func (site *Site) getAwsS3ItemMap() (map[string]string, error) {
@@ -134,7 +160,8 @@ func (site *Site) getAwsS3ItemMap() (map[string]string, error) {
 
 		// Log the objects found
 		for _, s3obj := range page.Contents {
-			if string(s3obj.StorageClass) != site.StorageClass {
+			remoteClass := string(s3obj.StorageClass)
+			if remoteClass != "" && !strings.EqualFold(remoteClass, site.StorageClass) {
 				logger.Infof("storage class does not match, marking for re-upload: %s", string(*s3obj.Key))
 				items[*aws.String(*s3obj.Key)] = "none"
 			} else {
@@ -153,10 +180,6 @@ func (site *Site) uploadFile(file string) {
 	var err error
 
 	s3Key := generateS3Key(site.BucketPath, site.LocalPath, file)
-	uploader := transfermanager.New(site.client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = 5 * 1024 * 1024
-		o.Concurrency = 5
-	})
 
 	f, err := os.Open(file)
 	if err != nil {
@@ -169,14 +192,28 @@ func (site *Site) uploadFile(file string) {
 	}
 	defer secureFileClose(f)
 
-	// Try to get object size in case we updating already existing
-	objSize := site.getObjectSize(s3Key)
+	// Try to get object size and ETag in case we are updating an existing object
+	objSize, remoteETag := site.getObjectMeta(s3Key)
+
+	// ADR-0002 ETag 门：本地内容与远端一致时跳过 PUT。
+	// 消除 watcher 路径的无条件重传（费用爆涨根因之一），
+	// 并阻断 bisync 拉下文件后 s3sync 再无条件 PUT 的乒乓震荡。
+	if remoteETag != "" && CompareChecksum(file, remoteETag, site) == "" {
+		logger.Debugf("%s: remote ETag matches local content, skipping upload", file)
+		return
+	}
+
+	uploader := transfermanager.New(site.client, func(o *transfermanager.Options) {
+		o.PartSizeBytes = uploadPartSizeBytes
+		o.Concurrency = 5
+	})
 
 	_, err = uploader.UploadObject(context.TODO(), &transfermanager.UploadObjectInput{
 		Bucket:       aws.String(site.Bucket),
 		Key:          aws.String(s3Key),
 		Body:         f,
 		StorageClass: types.StorageClass(site.StorageClass),
+		Metadata:     mtimeMetadata(file),
 	})
 
 	if err != nil {
