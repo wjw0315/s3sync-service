@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,10 +94,11 @@ func (site *Site) getS3Session() {
 	site.client = s3Client
 }
 
-func (site *Site) getObjectSize(s3Key string) int64 {
+func (site *Site) getObjectMeta(s3Key string) (int64, string) {
 	size := int64(0)
+	etag := ""
 
-	// Get object size
+	// Get object size and ETag in one HEAD call
 	obj, err := site.client.HeadObject(context.TODO(), &s3.HeadObjectInput{
 		Bucket: aws.String(site.Bucket),
 		Key:    aws.String(s3Key),
@@ -104,9 +106,28 @@ func (site *Site) getObjectSize(s3Key string) int64 {
 
 	if err == nil {
 		size = *obj.ContentLength
+		if obj.ETag != nil {
+			etag = strings.Trim(*obj.ETag, "\"")
+		}
 	}
 
+	return size, etag
+}
+
+func (site *Site) getObjectSize(s3Key string) int64 {
+	size, _ := site.getObjectMeta(s3Key)
 	return size
+}
+
+// mtimeMetadata 构造携带本地 mtime 的对象元数据，使反向同步引擎
+// (rclone) 看到的远端 modtime 与本地一致。以 X-Amz-Meta-Mtime 头发送，
+// 值为 epoch 纳秒字符串——rclone S3 后端写入与解析的原生格式。
+func mtimeMetadata(file string) map[string]string {
+	fi, err := os.Stat(file)
+	if err != nil {
+		return nil
+	}
+	return map[string]string{"Mtime": strconv.FormatInt(fi.ModTime().UnixNano(), 10)}
 }
 
 func (site *Site) getAwsS3ItemMap() (map[string]string, error) {
@@ -154,10 +175,6 @@ func (site *Site) uploadFile(file string) {
 	var err error
 
 	s3Key := generateS3Key(site.BucketPath, site.LocalPath, file)
-	uploader := transfermanager.New(site.client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = 5 * 1024 * 1024
-		o.Concurrency = 5
-	})
 
 	f, err := os.Open(file)
 	if err != nil {
@@ -170,14 +187,28 @@ func (site *Site) uploadFile(file string) {
 	}
 	defer secureFileClose(f)
 
-	// Try to get object size in case we updating already existing
-	objSize := site.getObjectSize(s3Key)
+	// Try to get object size and ETag in case we are updating an existing object
+	objSize, remoteETag := site.getObjectMeta(s3Key)
+
+	// ADR-0002 ETag 门：本地内容与远端一致时跳过 PUT。
+	// 消除 watcher 路径的无条件重传（费用爆涨根因之一），
+	// 并阻断 bisync 拉下文件后 s3sync 再无条件 PUT 的乒乓震荡。
+	if remoteETag != "" && CompareChecksum(file, remoteETag, site) == "" {
+		logger.Debugf("%s: remote ETag matches local content, skipping upload", file)
+		return
+	}
+
+	uploader := transfermanager.New(site.client, func(o *transfermanager.Options) {
+		o.PartSizeBytes = 5 * 1024 * 1024
+		o.Concurrency = 5
+	})
 
 	_, err = uploader.UploadObject(context.TODO(), &transfermanager.UploadObjectInput{
 		Bucket:       aws.String(site.Bucket),
 		Key:          aws.String(s3Key),
 		Body:         f,
 		StorageClass: types.StorageClass(site.StorageClass),
+		Metadata:     mtimeMetadata(file),
 	})
 
 	if err != nil {

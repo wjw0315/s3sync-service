@@ -19,7 +19,10 @@
 package service
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/bxcodec/faker/v3"
@@ -104,5 +107,30 @@ func TestGetObjectSize(t *testing.T) {
 				"got", size,
 			)
 		}
+	}
+}
+
+func TestMtimeMetadata(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "meta.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := mtimeMetadata(file)
+	if m == nil {
+		t.Fatal("mtimeMetadata 应返回非 nil map")
+	}
+	want := strconv.FormatInt(fi.ModTime().UnixNano(), 10)
+	if m["Mtime"] != want {
+		t.Errorf("Mtime 元数据错误: want %q, got %q", want, m["Mtime"])
+	}
+
+	if m := mtimeMetadata(filepath.Join(dir, "nonexistent")); m != nil {
+		t.Errorf("文件不存在时应返回 nil, got %v", m)
 	}
 }
