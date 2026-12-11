@@ -18,3 +18,7 @@ grep -rl '<关键词>' docs/bugfix/detail/
 | 2026-12-11 | `yaml` `配置不生效` | pull.filter_rules 手工兜底规则从未生效 | yaml tag 写成 `,flow`，实际绑定到 filterrules 字段 | `待验证` | 2026-12-11 | — |
 | 2026-12-11 | `rclone` `bisync` `永久失败` | max_delete_pct 配 >100 后每轮直接报错，调和完全停摆 | rclone 语义是 0~100 百分比，超限判错且不会自愈 | `待验证` | 2026-12-11 | — |
 | 2026-12-11 | `info` `竞态` `数据竞争` | /info 偶发读到撕裂的 pull 状态（同时被调度器写） | 直接 JSON 序列化含 sync.Mutex 的 PullStatus，未持锁拷贝 | `待验证` | 2026-12-11 | — |
+| 2026-12-11 | `S3` `OSS` `ETag` `无限重传` | OSS 备份里同一文件每轮扫描都重传，日志刷 `checksums missmatch` | OSS ListObjectsV2 返回**大写** hex ETag，本地算小写 md5，上游 `CompareChecksum` 用裸 `!=` 比较 | 已修复 | 2026-12-11 | [详情](detail/2026-12-11-oss-etag-case-reupload.md) |
+| 2026-12-11 | `S3` `OSS` `ETag` `分片` `阈值` | 5～16MB 和 ≥16MB 的文件每轮扫描都判校验不符，无限重传（10 分钟 1.66GB） | 本地按 AWS S3 规则算 ETag：5MB 分片 + md5 原始字节拼接 + `-N`；OSS 实际是 <16MB 单次 PUT（ETag=整文件 md5）、分片用**大写 hex** 拼接 | 已修复 | 2026-12-11 | [详情](detail/2026-12-11-oss-etag-algorithm.md) |
+| 2026-12-11 | `watcher` `重复上传` `流量浪费` | 约 20 个 mtime 被反复改写的文件每 1～2 分钟重传一次，10 分钟 1.66GB | watcher 的 `fileWatcher` 入队前不比对远端校验和，只要 mtime 变过就无条件重传 | 已修复 | 2026-12-11 | [详情](detail/2026-12-11-oss-etag-case-reupload.md) |
+| 2026-12-11 | `Go构建` `cgo` `pthread.h` | 本机 `go build` 编译本仓库失败：`fatal error: 'pthread.h' file not found` | cgo 默认开启，本机 Xcode/Command Line Tools 头文件缺失（`/usr/local/go` 自带工具链 + 无 CLT 头） | 已修复 | 2026-12-11 | — |
