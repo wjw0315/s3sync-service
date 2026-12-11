@@ -160,6 +160,15 @@ func (site *Site) setDefaults(cfg *Config) {
 		logger.Warningf("site %s: pull.max_delete_pct=%d 超出 0~100，已按 50 处理（rclone 语义为百分比）", site.Name, site.Pull.MaxDeletePct)
 		site.Pull.MaxDeletePct = 50
 	}
+	// use_server_mod_time 三态归一：未配置(nil)默认激进档（2026-12-12 owner
+	// 拍板反转 ADR-0005 保守结论：信 listing 的 LastModified 省每对象 1 次
+	// HEAD，~100 倍成本差）。显式 false 不覆盖——保守档让带 mtime 元数据的
+	// 对象（本服务上传的）按真实修改时间裁决，规避「上传时刻 > 本地真实
+	// 修改时刻」类误判；异构上传无元数据，两档同回落（审查修正）。
+	if site.Pull.UseServerModTime == nil {
+		v := true
+		site.Pull.UseServerModTime = &v
+	}
 	if site.Pull.Enabled && (site.LocalPath == "" || !filepath.IsAbs(site.LocalPath)) {
 		logger.Errorf("site %s: pull.enabled 要求 local_path 为绝对路径，反向通路将每轮失败（当前 %q）", site.Name, site.LocalPath)
 	}

@@ -25,3 +25,9 @@ vault 4.6GB / 114,517 文件，每轮 bisync ≈ 115+ 次列桶请求 + 本地�
   - `filter.txt` 每轮重写；rclone 会比对 resync 时记录的 md5，内容一变就要求重新 `--resync`。改排除规则后需把 `pull.resync` 置 true 跑一轮，再关掉重启。
   - 包含规则（`inclusions`）非默认 `.*` 时已同步进 filter（先排除、再包含、最后 `- *`）；任一包含规则无法翻译则整组退回仅排除模式并告警。
   - 调度 goroutine 跑在 `context.Background()`，站点从配置中移除或 `pull.enabled` 改 false 后不会停止，需重启。workdir 若误配到 vault 内会被正向 watcher 当数据上传，务必保持在 `~/.local/state/`。
+
+## 实现记录（2026-12-12）：UseServerModTime 反转为默认激进档
+
+- 成本实测推翻上文保守倾向：161,747 对象 / 8.21GB 桶、48 轮/天，保守档每对象 1 次 HEAD ≈ 16.2 万次/轮 ≈ 7.8 元/天常态；owner 拍板默认开 `--use-server-modtime`（信 listing 的 LastModified 当 mtime），HEAD 归零，成本降 ~100 倍（~0.1 元/天）。
+- 代价即上文所述 mtime 精度损：LastModified 是上传时刻非真实 mtime；对本服务上传的对象（带 mtime 元数据，见 s3.go mtimeMetadata）可能出现「上传时刻 > 本地真实修改时刻」类误判，输家留 .conflictN 副本兜底。审查修正（同日，rclone v1.76.1 源码验证）：无元数据的异构上传（手机/owncloud）在两档下都回落 LastModified——保守档对它们无精度增益；保守档的真实收益 = 本服务上传对象按真实 mtime 裁决。
+- 已参数化为 `pull.use_server_mod_time` 三态：未配置默认 true（激进档）/ 显式 true / 显式 false（保守档，多端异构站点用）。改配置重启生效（reload 不重启调度器）；**档位切换使 `.lst` 快照 mtime 语义失配，切换后首轮须 resync 重建基线**。spec 见 `docs/specs/2026-12-12-pull-use-server-mod-time.md`

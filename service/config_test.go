@@ -92,6 +92,7 @@ sites:
     offset: 15m
     max_delete_pct: 50
     workdir: /tmp/bisync-test
+    use_server_mod_time: true
 `,
 			true,
 		},
@@ -135,5 +136,45 @@ func TestConfigDeepCopy(t *testing.T) {
 
 	if empty {
 		t.Error("Expected to get config data, got empty struct")
+	}
+}
+
+// pull.use_server_mod_time 三态归一回归（spec: docs/specs/2026-12-12-pull-use-server-mod-time.md）：
+// 未配置默认激进档；显式取值原样保留。显式 false 被归一覆盖 = 已部署机器的
+// 成本模式被静默翻转（每对象 HEAD ~16 万次/轮 vs LIST ~163 次/轮，~100 倍差）。
+func TestSetDefaultsUseServerModTime(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfgData string
+		want    bool
+	}{
+		{"未配置 默认激进档", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+`, true},
+		{"显式 true 保留", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+  pull:
+    use_server_mod_time: true
+`, true},
+		{"显式 false 保留", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+  pull:
+    use_server_mod_time: false
+`, false},
+	}
+	for _, tt := range tests {
+		config := readConfigString(tt.cfgData)
+		site := &config.Sites[0]
+		site.setDefaults(config)
+		got := site.Pull.UseServerModTime
+		if got == nil || *got != tt.want {
+			t.Errorf("%s: UseServerModTime = %v, want 指向 %v", tt.name, got, tt.want)
+		}
 	}
 }
