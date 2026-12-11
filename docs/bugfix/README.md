@@ -1,14 +1,24 @@
-# Bugfix 索引
+# s3sync-service 问题记录
 
-修完的问题当场登记在此，新行插在表头下方。同标签同类问题攒够 5 条或每季度，归并到 `lessons-learned.md`。
+本目录是 bug 修复的唯一索引。排查新问题前先搜这里：
+
+```bash
+grep -inE '<症状关键词|技术关键词>' docs/bugfix/README.md
+grep -rl '<关键词>' docs/bugfix/detail/
+```
 
 | 日期 | 症状标签 | 现象（一句话） | 根因（关键词） | 状态 | 最后更新 | 详情 |
-| --- | --- | --- | --- | --- | --- | --- |
+|------|---------|--------------|--------------|------|---------|------|
+| 2026-12-11 | `rclone` `bisync` `删除不传播` | 反向通路每轮都做全量 merge，本地删除永远推不到 OSS | Options.ResyncMode=PreferNewer 触发 setResyncDefaults 反向强制 Resync=true | `待验证` | 2026-12-11 | [detail/…](detail/2026-12-11-bisync-forced-resync-no-deletion.md) |
+| 2026-12-11 | `rclone` `bisync` `僵尸锁` | 进程崩溃后 bisync 每轮报 prior lock file found，永久不自愈 | MaxLock 默认 0 = basicallyforever，锁永不过期 | `待验证` | 2026-12-11 | — |
+| 2026-12-11 | `watcher` `rclone` `同步停摆` | 反向通路拉起后，正向实时上传偶尔整体停掉且不报错 | event goroutine 遇 ENOENT 直接 return；无缓冲 siteStopperChan 令 SIGTERM 处理阻塞 | `待验证` | 2026-12-11 | [detail/…](detail/2026-12-11-watcher-death-and-sigterm.md) |
+| 2026-12-11 | `watcher` `删除传播` `误删远端` | bisync 刚裁决胜出的 OSS 版本被 watcher 立即删除 | RENAME/MOVE 的旧 key 删除未受 retire_deleted 控制 | `待验证` | 2026-12-11 | [detail/…](detail/2026-12-11-watcher-death-and-sigterm.md) |
+| 2026-12-11 | `rclone` `mtime` `静默回退` | 防乒乓机制整体失效，同步仍「正常」但持续刷新 LastModified | epoch 纳秒写进 mtime 元数据，rclone FloatStringToTime 溢出后静默回退 LastModified | `待验证` | 2026-12-11 | [detail/…](detail/2026-12-11-mtime-epoch-ns-silent-fallback.md) |
+| 2026-12-11 | `凭证` `日志泄漏` | AK/SK 可能出现在错误信息、stderr 日志与 workdir 文件名 | remote 用内联连接串构造，rclone 把连接串拼进错误与文件名 | `待验证` | 2026-12-11 | — |
+| 2026-12-11 | `yaml` `配置不生效` | pull.filter_rules 手工兜底规则从未生效 | yaml tag 写成 `,flow`，实际绑定到 filterrules 字段 | `待验证` | 2026-12-11 | — |
+| 2026-12-11 | `rclone` `bisync` `永久失败` | max_delete_pct 配 >100 后每轮直接报错，调和完全停摆 | rclone 语义是 0~100 百分比，超限判错且不会自愈 | `待验证` | 2026-12-11 | — |
+| 2026-12-11 | `info` `竞态` `数据竞争` | /info 偶发读到撕裂的 pull 状态（同时被调度器写） | 直接 JSON 序列化含 sync.Mutex 的 PullStatus，未持锁拷贝 | `待验证` | 2026-12-11 | — |
 | 2026-12-11 | `S3` `OSS` `ETag` `无限重传` | OSS 备份里同一文件每轮扫描都重传，日志刷 `checksums missmatch` | OSS ListObjectsV2 返回**大写** hex ETag，本地算小写 md5，上游 `CompareChecksum` 用裸 `!=` 比较 | 已修复 | 2026-12-11 | [详情](detail/2026-12-11-oss-etag-case-reupload.md) |
 | 2026-12-11 | `S3` `OSS` `ETag` `分片` `阈值` | 5～16MB 和 ≥16MB 的文件每轮扫描都判校验不符，无限重传（10 分钟 1.66GB） | 本地按 AWS S3 规则算 ETag：5MB 分片 + md5 原始字节拼接 + `-N`；OSS 实际是 <16MB 单次 PUT（ETag=整文件 md5）、分片用**大写 hex** 拼接 | 已修复 | 2026-12-11 | [详情](detail/2026-12-11-oss-etag-algorithm.md) |
 | 2026-12-11 | `watcher` `重复上传` `流量浪费` | 约 20 个 mtime 被反复改写的文件每 1～2 分钟重传一次，10 分钟 1.66GB | watcher 的 `fileWatcher` 入队前不比对远端校验和，只要 mtime 变过就无条件重传 | 已修复 | 2026-12-11 | [详情](detail/2026-12-11-oss-etag-case-reupload.md) |
 | 2026-12-11 | `Go构建` `cgo` `pthread.h` | 本机 `go build` 编译本仓库失败：`fatal error: 'pthread.h' file not found` | cgo 默认开启，本机 Xcode/Command Line Tools 头文件缺失（`/usr/local/go` 自带工具链 + 无 CLT 头） | 已修复 | 2026-12-11 | — |
-
-## 状态流转
-
-`待修复 → 修复中 → 待验证 → 已修复`。未复测最多写 `待验证`；闭环必须推到 `已修复`。

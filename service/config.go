@@ -20,6 +20,7 @@ package service
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -97,10 +98,12 @@ func (cfg *Config) DeepCopy() *Config {
 			RetireDeleted:   site.RetireDeleted,
 			WatchInterval:   site.WatchInterval,
 			S3OpsRetries:    site.S3OpsRetries,
+			Pull:            site.Pull,
 			client:          site.client,
 		}
 		siteCopy.Exclusions = append(siteCopy.Exclusions, site.Exclusions...)
 		siteCopy.Inclusions = append(siteCopy.Inclusions, site.Inclusions...)
+		siteCopy.Pull.FilterRules = append(siteCopy.Pull.FilterRules, site.Pull.FilterRules...)
 
 		copy.Sites = append(copy.Sites, *siteCopy)
 	}
@@ -143,6 +146,28 @@ func (site *Site) setDefaults(cfg *Config) {
 	// Set site S3OpsRetries
 	if len(site.Inclusions) == 0 {
 		site.Inclusions = []string{".*"}
+	}
+	// 反向通路默认值（ADR-0005：30m 间隔、50% 删除护栏、workdir 在家目录状态区）
+	if site.Pull.Interval <= 0 {
+		site.Pull.Interval = 30 * time.Minute
+	}
+	if site.Pull.MaxDeletePct <= 0 {
+		site.Pull.MaxDeletePct = 50
+	}
+	// rclone 对 >100 直接报错（bisync 的 max-delete 是百分比），
+	// 会让每一轮都失败且永远不同步——这里钳回保护性默认值并告警
+	if site.Pull.MaxDeletePct > 100 {
+		logger.Warningf("site %s: pull.max_delete_pct=%d 超出 0~100，已按 50 处理（rclone 语义为百分比）", site.Name, site.Pull.MaxDeletePct)
+		site.Pull.MaxDeletePct = 50
+	}
+	if site.Pull.Enabled && (site.LocalPath == "" || !filepath.IsAbs(site.LocalPath)) {
+		logger.Errorf("site %s: pull.enabled 要求 local_path 为绝对路径，反向通路将每轮失败（当前 %q）", site.Name, site.LocalPath)
+	}
+	if site.Pull.Workdir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			safeName := strings.ReplaceAll(strings.ReplaceAll(site.Name, "/", "_"), ":", "_")
+			site.Pull.Workdir = filepath.Join(home, ".local", "state", "s3sync-service", "bisync", safeName)
+		}
 	}
 }
 
