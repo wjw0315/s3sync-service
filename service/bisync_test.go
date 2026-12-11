@@ -1,11 +1,38 @@
 package service
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rclone/rclone/cmd/bisync"
+	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/filter"
 )
+
+// 回归：rclone 后端靠 init() 向 fs.Registry 自注册，库模式不链入
+// backend/local、backend/s3 时 fs.NewFs 运行时报 didn't find backend
+// （编译期不可见）。若删除 bisync.go 的空导入，此测试先红。
+func TestRcloneBackendRegistration(t *testing.T) {
+	have := map[string]bool{}
+	for _, r := range fs.Registry {
+		have[r.Name] = true
+	}
+	for _, want := range []string{"s3", "local"} {
+		if !have[want] {
+			t.Errorf("backend %q NOT registered (have %d backends)", want, len(fs.Registry))
+		}
+	}
+}
+
+func TestRcloneLocalFsNewFs(t *testing.T) {
+	ctx, ci := fs.AddConfig(t.Context())
+	ci.DryRun = true
+	if _, err := fs.NewFs(ctx, t.TempDir()); err != nil {
+		t.Errorf("local NewFs: %v", err)
+	}
+}
 
 // 用 rclone 真实 filter 引擎验证：翻译产物作为排除规则时，
 // s3sync 会排除的路径必须同样被排除，正常笔记文件必须保留
@@ -65,7 +92,9 @@ func TestRegexToGlobRule(t *testing.T) {
 
 // 拒绝翻译：含量词/交替/头锚等 glob 表达不了的构造
 func TestRegexToGlobRuleRejectsComplex(t *testing.T) {
-	for _, p := range []string{"foo(bar|baz)", "x{2,3}", "a+b", "^head", "*star"} {
+	// `colou?r` 等：? 是正则量词，译成 glob 会变成「任意单字符」，必须拒绝
+	// `a\`、`[abc`、`[a[b]`、`[^x]`：截断/未闭合/类内取反
+	for _, p := range []string{"foo(bar|baz)", "x{2,3}", "a+b", "^head", "*star", "colou?r", `a\`, "[abc", "[a[b]", "[^x]"} {
 		if got := regexToGlobRule(p); got != "" {
 			t.Errorf("regexToGlobRule(%q) 应拒绝翻译, got %q", p, got)
 		}
@@ -94,8 +123,12 @@ func TestNextSlot(t *testing.T) {
 	}
 }
 
-func TestRcloneOSSRemote(t *testing.T) {
+// 回归：凭证只能走 RCLONE_CONFIG_<NAME>_* 环境变量，绝不能出现在
+// 远端地址里——rclone 会把地址写进错误、stderr 日志与 workdir 文件名，
+// 而 /info 未鉴权暴露 LastError。
+func TestConfigureRcloneRemote(t *testing.T) {
 	site := &Site{
+		Name:            "pro/mac",
 		Bucket:          "obsidian-wjw",
 		BucketPath:      "JiaweiWu",
 		Endpoint:        "https://oss-cn-guangzhou.aliyuncs.com",
@@ -104,13 +137,114 @@ func TestRcloneOSSRemote(t *testing.T) {
 		SecretAccessKey: "ExampleSecret30charsXXXXXXXX",
 		StorageClass:    "Standard",
 	}
-	want := ":s3,provider=Alibaba,endpoint=oss-cn-guangzhou.aliyuncs.com,region=oss-cn-guangzhou,access_key_id=LTAI5tExample1234,secret_access_key=ExampleSecret30charsXXXXXXXX,storage_class=Standard:obsidian-wjw/JiaweiWu"
-	if got := site.rcloneOSSRemote(); got != want {
-		t.Errorf("rcloneOSSRemote() =\n%q\nwant\n%q", got, want)
+	name := site.rcloneRemoteName()
+	prefix := "RCLONE_CONFIG_" + strings.ToUpper(name) + "_"
+	keys := []string{"TYPE", "PROVIDER", "ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "STORAGE_CLASS"}
+	t.Cleanup(func() {
+		for _, k := range keys {
+			_ = os.Unsetenv(prefix + k)
+		}
+	})
+
+	got := site.configureRcloneRemote()
+	want := name + ":obsidian-wjw/JiaweiWu"
+	if got != want {
+		t.Errorf("远端地址 = %q, want %q", got, want)
+	}
+	if strings.Contains(got, site.SecretAccessKey) || strings.Contains(got, site.AccessKey) {
+		t.Fatal("远端地址泄漏凭证")
+	}
+	if strings.ContainsAny(name, "/:,= ") {
+		t.Errorf("remote 名含非法字符: %q", name)
 	}
 
-	bare := &Site{Bucket: "b", Endpoint: "oss-cn-hangzhou.aliyuncs.com", AccessKey: "ak", SecretAccessKey: "sk"}
-	if got, want := bare.rcloneOSSRemote(), ":s3,provider=Alibaba,endpoint=oss-cn-hangzhou.aliyuncs.com,access_key_id=ak,secret_access_key=sk:b"; got != want {
-		t.Errorf("bare endpoint: got %q, want %q", got, want)
+	for k, w := range map[string]string{
+		"TYPE":              "s3",
+		"PROVIDER":          "Alibaba",
+		"ENDPOINT":          "oss-cn-guangzhou.aliyuncs.com",
+		"REGION":            "oss-cn-guangzhou",
+		"ACCESS_KEY_ID":     site.AccessKey,
+		"SECRET_ACCESS_KEY": site.SecretAccessKey,
+		"STORAGE_CLASS":     "Standard",
+	} {
+		if v := os.Getenv(prefix + k); v != w {
+			t.Errorf("%s = %q, want %q", prefix+k, v, w)
+		}
+	}
+
+	// 不同站点（即使清洗后同名）必须得到不同的 remote 名，避免凭证互串
+	if other := (&Site{Name: "pro:mac"}).rcloneRemoteName(); other == name {
+		t.Errorf("不同站点的 remote 名冲突: %q", name)
+	}
+}
+
+func TestWriteFilterFile(t *testing.T) {
+	site := &Site{
+		Name:       "s",
+		Exclusions: []string{`\.sock$`, "foo(bar|baz)", `colou?r`},
+		Pull: PullConfig{
+			Workdir:     t.TempDir(),
+			FilterRules: []string{"- *.tmp\n"},
+		},
+	}
+	p, err := site.writeFilterFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 手工规则在前；可翻译的排除保留；含交替/量词（?）的规则被丢弃
+	want := "- *.tmp\n- *.sock\n"
+	if string(b) != want {
+		t.Errorf("filter 文件 = %q, want %q", b, want)
+	}
+}
+
+// 包含规则收窄时，bisync 必须同样收窄，否则会把刻意排除在云端的目录上传
+func TestWriteFilterFileInclusions(t *testing.T) {
+	site := &Site{
+		Name:       "s",
+		Inclusions: []string{`\.md$`},
+		Exclusions: []string{`\.sock$`},
+		Pull:       PullConfig{Workdir: t.TempDir()},
+	}
+	p, err := site.writeFilterFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	want := "- *.sock\n+ *.md\n- *\n"
+	if string(b) != want {
+		t.Errorf("filter 文件 = %q, want %q", b, want)
+	}
+}
+
+// 回归：ResyncMode 非 PreferNone 会让 rclone 强制每轮 Resync=true，
+// 删除传播与 max-delete 护栏全部失效。常态轮必须 PreferNone。
+func TestBisyncOptions(t *testing.T) {
+	site := &Site{Pull: PullConfig{Workdir: "/w", MaxDeletePct: 37, DryRun: true}}
+	o := site.bisyncOptions("/f")
+	if o.ResyncMode != bisync.PreferNone {
+		t.Errorf("常态轮 ResyncMode = %v, want PreferNone", o.ResyncMode)
+	}
+	if o.Resync {
+		t.Error("常态轮不应 Resync")
+	}
+	if o.FiltersFile != "/f" || o.Workdir != "/w" {
+		t.Errorf("filters/workdir 未透传: %+v", o)
+	}
+	if o.MaxLock <= 0 {
+		t.Error("MaxLock 必须 > 0，否则崩溃后锁永不过期")
+	}
+	if o.ConflictResolve != bisync.PreferNewer || o.ConflictLoser != bisync.ConflictLoserNumber {
+		t.Error("冲突策略漂移")
+	}
+
+	site.Pull.Resync = true
+	o = site.bisyncOptions("/f")
+	if o.ResyncMode != bisync.PreferNewer || !o.Resync {
+		t.Errorf("初始化轮应 Resync+PreferNewer, got %+v", o)
 	}
 }

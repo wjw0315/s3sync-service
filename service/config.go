@@ -154,6 +154,15 @@ func (site *Site) setDefaults(cfg *Config) {
 	if site.Pull.MaxDeletePct <= 0 {
 		site.Pull.MaxDeletePct = 50
 	}
+	// rclone 对 >100 直接报错（bisync 的 max-delete 是百分比），
+	// 会让每一轮都失败且永远不同步——这里钳回保护性默认值并告警
+	if site.Pull.MaxDeletePct > 100 {
+		logger.Warningf("site %s: pull.max_delete_pct=%d 超出 0~100，已按 50 处理（rclone 语义为百分比）", site.Name, site.Pull.MaxDeletePct)
+		site.Pull.MaxDeletePct = 50
+	}
+	if site.Pull.Enabled && (site.LocalPath == "" || !filepath.IsAbs(site.LocalPath)) {
+		logger.Errorf("site %s: pull.enabled 要求 local_path 为绝对路径，反向通路将每轮失败（当前 %q）", site.Name, site.LocalPath)
+	}
 	if site.Pull.Workdir == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			safeName := strings.ReplaceAll(strings.ReplaceAll(site.Name, "/", "_"), ":", "_")

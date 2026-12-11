@@ -14,5 +14,8 @@
 
 ## 实现记录（2026-12-11）
 
-- `--max-delete` 在 bisync 里是**百分比**（0~100），不是条数；「拟 100」实为解除护栏。实现取默认 50%，配置项 `pull.max_delete_pct`。
+- `--max-delete` 在 bisync 里是**百分比**（0~100），不是条数；「拟 100」实为解除护栏。实现取默认 50%，配置项 `pull.max_delete_pct`；>100 会被 rclone 判错并让每轮永久失败，已在 `setDefaults` 钳回 50 并告警。
 - 桶版本控制状态仍未核验（实现期待办，开启命令在 OSS 控制台或 PutBucketVersioning）。
+- 评审纠错（致命）：初版每轮都传 `ResyncMode=PreferNewer`，rclone 的 `setResyncDefaults` 见 ResyncMode≠PreferNone 就强制 `Resync=true` —— 每轮都是全量 merge，**从不传播删除**，`max_delete_pct` 护栏与本文档的删除传播全部成死代码。已改为：只有 `pull.resync`（首次初始化）才设 PreferNewer，常态轮 PreferNone。
+- 评审纠错：watcher 的 RENAME/MOVE 旧 key 删除原先不受 `retire_deleted` 控制。bisync 冲突裁决会把本地输家改名为 `name.conflict1`，watcher 随即删掉 OSS 上刚胜出的 `name`（另一台机器的最新版本）。现已与 REMOVE 一样受 `retire_deleted` 控制（默认 false，删除职责只归 bisync）。
+- 已知限制：s3sync 的扫描路径对「本地有、远端无」的文件会无条件重传。若一台机器在 bisync 把删除传播出去之后、下一轮 bisync 之前重启（窗口最长 interval+offset），它会先把文件传回 OSS，删除被复活。缓解只能缩短窗口或改用 snapshot 对账，本轮未做。

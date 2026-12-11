@@ -25,7 +25,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +34,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/ncw/swift/v2"
 )
 
 // Site is a set of options for backing up data to S3
@@ -121,14 +121,18 @@ func (site *Site) getObjectSize(s3Key string) int64 {
 }
 
 // mtimeMetadata 构造携带本地 mtime 的对象元数据，使反向同步引擎
-// (rclone) 看到的远端 modtime 与本地一致。以 X-Amz-Meta-Mtime 头发送，
-// 值为 epoch 纳秒字符串——rclone S3 后端写入与解析的原生格式。
+// (rclone) 看到的远端 modtime 与本地一致。
+//
+// 必须与 rclone S3 后端逐字节对齐：键名 metaMtime = "mtime"，
+// 值格式为 swift 定点秒（TimeToFloatString，"1733900000.123"）。
+// 写成 epoch 纳秒整数会让 FloatStringToTime 解析溢出 → 静默回退
+// LastModified → ADR-0002 的防乒乓机制失效。
 func mtimeMetadata(file string) map[string]string {
 	fi, err := os.Stat(file)
 	if err != nil {
 		return nil
 	}
-	return map[string]string{"Mtime": strconv.FormatInt(fi.ModTime().UnixNano(), 10)}
+	return map[string]string{"mtime": swift.TimeToFloatString(fi.ModTime())}
 }
 
 func (site *Site) getAwsS3ItemMap() (map[string]string, error) {
@@ -200,7 +204,7 @@ func (site *Site) uploadFile(file string) {
 	}
 
 	uploader := transfermanager.New(site.client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = 5 * 1024 * 1024
+		o.PartSizeBytes = uploadPartSizeBytes
 		o.Concurrency = 5
 	})
 

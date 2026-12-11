@@ -15,4 +15,6 @@ s3sync 的 watcher 事件路径是无条件 PUT（`service/s3.go` uploadFile）�
 ## 实现记录（2026-12-11）
 
 - OSS multipart ETag 三补丁（大写 hex 拼接、EqualFold、<16MiB 单 PUT 无后缀、存储类空值跳过）已从服务器部署版移植进仓库，与生产逐字节一致；ETag 门复用的是修复后的 CompareChecksum。
-- uploadFile 已落地：HEAD（getObjectMeta 一次取 size+ETag）→ 比对一致跳过 PUT；上传带 `X-Amz-Meta-Mtime`（epoch 纳秒，rclone S3 后端原生格式）。
+- uploadFile 已落地：HEAD（getObjectMeta 一次取 size+ETag）→ 比对一致跳过 PUT；上传带对象元数据 `mtime`（**swift 定点秒**，如 `1733900000.123`，与 rclone s3 后端 `metaMtime`/`swift.TimeToFloatString` 逐字节对齐）。
+- 评审纠错：初版误写 epoch 纳秒。rclone 侧 `FloatStringToTime` 解析纳秒会溢出并静默回退 LastModified，ADR-0002 的防乒乓机制会整体失效。已改为 `swift.TimeToFloatString`，并加往返解析回归测试。
+- 评审遗留（未改，已知限制）：ETag 门的 `CompareChecksum` 对「本地文件打不开」也返回空串，理论上会把不可读文件当成已同步跳过；该文件本也无法上传，影响仅限日志静默。ETag 门与实际上传之间存在文件被替换的窄窗口。
