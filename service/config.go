@@ -20,6 +20,7 @@ package service
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -97,10 +98,12 @@ func (cfg *Config) DeepCopy() *Config {
 			RetireDeleted:   site.RetireDeleted,
 			WatchInterval:   site.WatchInterval,
 			S3OpsRetries:    site.S3OpsRetries,
+			Pull:            site.Pull,
 			client:          site.client,
 		}
 		siteCopy.Exclusions = append(siteCopy.Exclusions, site.Exclusions...)
 		siteCopy.Inclusions = append(siteCopy.Inclusions, site.Inclusions...)
+		siteCopy.Pull.FilterRules = append(siteCopy.Pull.FilterRules, site.Pull.FilterRules...)
 
 		copy.Sites = append(copy.Sites, *siteCopy)
 	}
@@ -143,6 +146,19 @@ func (site *Site) setDefaults(cfg *Config) {
 	// Set site S3OpsRetries
 	if len(site.Inclusions) == 0 {
 		site.Inclusions = []string{".*"}
+	}
+	// 反向通路默认值（ADR-0005：30m 间隔、50% 删除护栏、workdir 在家目录状态区）
+	if site.Pull.Interval <= 0 {
+		site.Pull.Interval = 30 * time.Minute
+	}
+	if site.Pull.MaxDeletePct <= 0 {
+		site.Pull.MaxDeletePct = 50
+	}
+	if site.Pull.Workdir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			safeName := strings.ReplaceAll(strings.ReplaceAll(site.Name, "/", "_"), ":", "_")
+			site.Pull.Workdir = filepath.Join(home, ".local", "state", "s3sync-service", "bisync", safeName)
+		}
 	}
 }
 

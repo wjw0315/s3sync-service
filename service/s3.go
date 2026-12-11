@@ -53,6 +53,7 @@ type Site struct {
 	Inclusions      []string      `yaml:",flow"`
 	WatchInterval   time.Duration `yaml:"watch_interval"`
 	S3OpsRetries    int           `yaml:"s3_ops_retries"`
+	Pull            PullConfig    `yaml:"pull" faker:"-"`
 	client          *s3.Client
 }
 

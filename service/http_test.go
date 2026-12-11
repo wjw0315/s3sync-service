@@ -59,6 +59,7 @@ func TestInfoHandler(t *testing.T) {
 		config.UploadWorkers,
 		config.ChecksumWorkers,
 		config.LogLevel,
+		nil, // PULL：测试配置未启用反向通路
 	})
 	if err != nil {
 		t.Error(err.Error())
