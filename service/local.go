@@ -103,11 +103,6 @@ func FilePathWalkDir(site *Site, awsItems map[string]string, uploadCh chan<- Upl
 
 // CompareChecksum compares local file checksum with S3 ETag value
 func CompareChecksum(filename string, checksumRemote string, site *Site) string {
-	var sumOfSums []byte
-	var parts int
-	var finalSum []byte
-	chunkSize := int64(5 * 1024 * 1024)
-
 	logger.Debugf("%s: comparing checksums", filename)
 
 	if checksumRemote == "" {
@@ -132,9 +127,41 @@ func CompareChecksum(filename string, checksumRemote string, site *Site) string 
 		return ""
 	}
 
-	for start := int64(0); start < dataSize; start += chunkSize {
-		length := chunkSize
-		if start+chunkSize > dataSize {
+	// The ETag depends on how the object was uploaded, so mirror the uploader:
+	// files smaller than the multipart threshold are sent as a single PUT (ETag = md5 of the
+	// whole file), bigger ones are uploaded in parts (ETag = md5 over the md5 of every part).
+	// OSS concatenates the UPPERCASE hex md5 of the parts, AWS S3 the raw md5 bytes,
+	// so both variants are calculated and the remote ETag is matched against either of them.
+	if dataSize < multipartThreshold {
+		sum, err := chunkMd5Sum(file, 0, dataSize)
+		if err != nil {
+			errorsMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name, "local").Inc()
+			logger.Error(err)
+			return ""
+		}
+		if strings.EqualFold(hex.EncodeToString(sum), checksumRemote) {
+			logger.Debugf("%s: checksums matched", filename)
+			return ""
+		}
+		logger.Infof("%s: checksums missmatch, local checksum is %s, remote - %s", filename, hex.EncodeToString(sum), checksumRemote)
+		return filename
+	}
+
+	var (
+		ossSums []byte
+		s3Sums  []byte
+		parts   int
+	)
+
+	// the uploader enlarges the part size when the object would need too many parts
+	partSize := int64(uploadPartSize)
+	if dataSize/partSize >= maxUploadParts {
+		partSize = dataSize/maxUploadParts + 1
+	}
+
+	for start := int64(0); start < dataSize; start += partSize {
+		length := partSize
+		if start+partSize > dataSize {
 			length = dataSize - start
 		}
 		sum, err := chunkMd5Sum(file, start, length)
@@ -144,36 +171,30 @@ func CompareChecksum(filename string, checksumRemote string, site *Site) string 
 			logger.Error(err)
 			return ""
 		}
-		sumOfSums = append(sumOfSums, sum...)
+		ossSums = append(ossSums, []byte(strings.ToUpper(hex.EncodeToString(sum)))...)
+		s3Sums = append(s3Sums, sum...)
 		parts++
 	}
 
-	if parts == 1 {
-		finalSum = sumOfSums
-	} else {
-		h := md5.New()
-		_, err := h.Write(sumOfSums)
-		if err != nil {
-			// Update errors metric
-			errorsMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name, "local").Inc()
-			logger.Error(err)
-			return ""
-		}
-		finalSum = h.Sum(nil)
-	}
+	ossSum := md5Of(ossSums)
+	s3Sum := md5Of(s3Sums)
 
-	sumHex := hex.EncodeToString(finalSum)
-
-	if parts > 1 {
-		sumHex += "-" + strconv.Itoa(parts)
+	// OSS returns ETag in upper-case hex, AWS S3 in lower-case; compare case-insensitively
+	// to avoid an endless re-upload loop (see own-software-setup 16.3 坑 1).
+	if strings.EqualFold(ossSum+"-"+strconv.Itoa(parts), checksumRemote) ||
+		strings.EqualFold(s3Sum+"-"+strconv.Itoa(parts), checksumRemote) {
+		logger.Debugf("%s: checksums matched", filename)
+		return ""
 	}
+	logger.Infof("%s: checksums missmatch, local checksum is %s, remote - %s", filename, ossSum+"-"+strconv.Itoa(parts), checksumRemote)
+	return filename
+}
 
-	if sumHex != checksumRemote {
-		logger.Infof("%s: checksums missmatch, local checksum is %s, remote - %s", filename, sumHex, checksumRemote)
-		return filename
-	}
-	logger.Debugf("%s: checksums matched", filename)
-	return ""
+// md5Of returns the hex md5 of the given data
+func md5Of(data []byte) string {
+	h := md5.New()
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func chunkMd5Sum(file io.ReadSeeker, start int64, length int64) ([]byte, error) {

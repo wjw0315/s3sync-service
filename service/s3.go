@@ -36,6 +36,17 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
+const (
+	// multipartThreshold mirrors the uploader default (defaultMultipartUploadThreshold):
+	// objects smaller than it are uploaded as a single PUT, their ETag is the md5 of the whole file
+	multipartThreshold = 16 * 1024 * 1024
+	// uploadPartSize is the part size used to upload objects, it defines the part boundaries
+	// the ETag of a multipart object is calculated from
+	uploadPartSize = 5 * 1024 * 1024
+	// maxUploadParts mirrors the uploader default (defaultMaxUploadParts)
+	maxUploadParts = 10000
+)
+
 // Site is a set of options for backing up data to S3
 type Site struct {
 	Name            string        `yaml:"name"`
@@ -109,6 +120,22 @@ func (site *Site) getObjectSize(s3Key string) int64 {
 	return size
 }
 
+// getObjectETag returns the ETag of a remote object, or an empty string if it does not exist
+func (site *Site) getObjectETag(s3Key string) string {
+	if site.client == nil {
+		return ""
+	}
+
+	obj, err := site.client.HeadObject(context.TODO(), &s3.HeadObjectInput{
+		Bucket: aws.String(site.Bucket),
+		Key:    aws.String(s3Key),
+	})
+	if err != nil || obj.ETag == nil {
+		return ""
+	}
+	return strings.Trim(*obj.ETag, "\"")
+}
+
 func (site *Site) getAwsS3ItemMap() (map[string]string, error) {
 	var (
 		err   error
@@ -154,7 +181,7 @@ func (site *Site) uploadFile(file string) {
 
 	s3Key := generateS3Key(site.BucketPath, site.LocalPath, file)
 	uploader := transfermanager.New(site.client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = 5 * 1024 * 1024
+		o.PartSizeBytes = uploadPartSize
 		o.Concurrency = 5
 	})
 

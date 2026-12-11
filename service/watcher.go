@@ -110,6 +110,14 @@ func fileWatcher(site *Site, uploadCh chan<- UploadCFG, filepath string) error {
 		}
 		mtime := file.ModTime()
 		if time.Since(mtime).Seconds() >= 30 {
+			// A watcher event does not mean the content changed: compare it with the remote
+			// checksum first, otherwise files that are touched periodically are re-uploaded
+			// over and over again.
+			s3Key := generateS3Key(site.BucketPath, site.LocalPath, filepath)
+			if len(CompareChecksum(filepath, site.getObjectETag(s3Key), site)) == 0 {
+				logger.Debugf("the remote object is up to date, skipping upload: %s", filepath)
+				return nil
+			}
 			logger.Debugf("there were no writes to the file for 30 seconds, adding to the upload queue: %s", filepath)
 			uploadCh <- UploadCFG{filepath, site, "upload"}
 			return nil
