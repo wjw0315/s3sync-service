@@ -9,6 +9,7 @@ grep -rl '<关键词>' docs/bugfix/detail/
 
 | 日期 | 症状标签 | 现象（一句话） | 根因（关键词） | 状态 | 最后更新 | 详情 |
 |------|---------|--------------|--------------|------|---------|------|
+| 2026-12-12 | `OSS` `流量暴增` `Obsidian` `remotely-save` | 阿里云 OSS 12 月外网流出 356GB/¥149，12-10 起每天 94~162GB 无法归因 | 本机 Obsidian 的 remotely-save 插件对 obsidian-wjw 桶陷入循环同步，同一文件每小时被重复下载 109 次（15.3GB/h，UA=obsidian Electron、IP=本机出口）；触发点疑为 12-10 服务器镜像全量写桶后插件变更检测失灵；已禁用插件+杀进程止血 | 已修复 | 2026-12-12 | [detail/…](detail/2026-12-12-oss-bill-spike-remotely-save-loop.md) |
 | 2026-12-12 | `Go` `指针` `panic守卫` | runBisync 裸解引用新增的 PullConfig.UseServerModTime *bool，绕过 setDefaults 直接构造 Site 的调用方会使无 recover 的调度 goroutine panic 整个进程（审查发现潜伏缺陷，非线上故障） | 指针三态字段的非 nil 只靠「生产路径必经 setDefaults 归一」的调用距离约定，无代码级不变量保障 | 已修复 | 2026-12-12 | — |
 | 2026-12-11 | `rclone` `bisync` `删除不传播` | 反向通路每轮都做全量 merge，本地删除永远推不到 OSS | Options.ResyncMode=PreferNewer 触发 setResyncDefaults 反向强制 Resync=true | `待验证` | 2026-12-11 | [detail/…](detail/2026-12-11-bisync-forced-resync-no-deletion.md) |
 | 2026-12-11 | `rclone` `bisync` `僵尸锁` | 进程崩溃后 bisync 每轮报 prior lock file found，永久不自愈 | MaxLock 默认 0 = basicallyforever，锁永不过期 | `待验证` | 2026-12-11 | — |
