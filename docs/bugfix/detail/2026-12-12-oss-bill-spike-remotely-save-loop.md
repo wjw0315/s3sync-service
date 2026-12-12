@@ -3,7 +3,7 @@
 ## 现象
 
 - 阿里云 OSS 12 月账单：外网流出 356.14GB，¥149.18（占当月费用 100%）
-- 12-01~09 基线 ¥1~4/天 → 12-10 ¥47.24（94GB）→ 12-11 ¥81.10（162GB）
+- 12-01~09 基线 ¥1~4/天 → 12-10 ¥47.24（94GB）→ 12-11 ¥81.10（162GB）→ 12-12 半天 ¥3.06
 - 上传免费、请求费 ¥0、存储 ¥0——纯流出流量问题
 - 自有基础设施（本机 s3sync、owncloud 服务器）可证明的下载合计仅 ~4GB，~350GB 无法归因
 
@@ -14,12 +14,12 @@
 3. **开 OSS 访问日志（PutBucketLogging）取证**：
    - 建日志桶 `wjw-oss-accesslog`（同账号同 region 必须）+ 30 天生命周期
    - 8 个广州桶全部开启，TargetPrefix=`accesslog/<bucket>/`
-   - **投递延迟 3~4 小时**，1 小时内空桶不代表失效
+   - **投递延迟约 3 小时**（04:00 段日志 08:11 才落地），别在 1 小时内下结论"没生效"
 4. **日志解析（关键坑）**：OSS 日志行 UA 含空格，固定列号全漂移。用 `awk -F'"'` 引号切分：
    - `$1`=IP+时间前缀、`$3`内按空格 split 得 `status/bytes/reqtime`
    - `$6`=UA、`$12`=LoggingFlag、`$14`=Requester（UID）、`$16`=Operation、`$18`=Bucket、`$20`=Object
 5. **三重对账定位真凶**：
-   - 桶维度：obsidian-wjw 占该时段 96%
+   - 桶维度：obsidian-wjw 占该时段 96%（15.3GB/22047 req）
    - IP 维度：14.145.25.80 独占 → `curl -4 ifconfig.me` 实测=本机 IPv4 出口（本机默认 IPv6 出口，curl 不带 -4 会误排除自己！）
    - UA 维度：21473/22047 = `obsidian/1.8.9 Electron Macintosh`（Remotely Save 用浏览器 fetch，UA 是 Electron 默认值；s3sync 的 aws-sdk-go-v2 只有 400 req，安静）
 6. **重复度确认**：同一 `.pack` 文件被拉 109 次/小时、docx 108 次——每 1~2 分钟一轮、每轮 ~87MB，循环非增量。
