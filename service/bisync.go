@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -254,6 +255,7 @@ func isDefaultInclusions(inclusions []string) bool {
 // 删除传播受 max_delete_pct 百分比护栏（ADR-0003）；
 // resync 模式用于首轮建基线，单侧独有文件双向补齐（ADR-0005）。
 func (site *Site) runBisync(parent context.Context) error {
+	bridgeRcloneLogger()
 	// LocalPath 为空时 rclone 会把「进程工作目录」当成本地端，
 	// resync 会把整个桶写进 CWD（LaunchAgent 下可能是 / 或 $HOME）。
 	if site.LocalPath == "" || !filepath.IsAbs(site.LocalPath) {
@@ -312,6 +314,14 @@ func (site *Site) bisyncOptions(filtersFile string) *bisync.Options {
 		FiltersFile:        filtersFile,
 		CreateEmptySrcDirs: true,
 		Resilient:          true, // 单文件失败不中止整轮
+		// CheckSyncFalse：rclone 默认收尾逐文件比对 Path1/Path2 listing 的
+		// modtime+size，但 use_server_mod_time 激进档下两端 modtime 语义不同
+		// （本地=真实 mtime，OSS=listing LastModified=上传时刻），本服务上传的
+		// 对象恒不相等 → resync/常态轮收尾必 abort（2026-12-12 基线轮实测）。
+		// 漂移安全由 max_delete_pct 护栏 + .conflictN 副本 + MaxLock 承担。
+		// shortcut: 保守档(use_server_mod_time=false)下两端语义一致，可改回
+		// CheckSyncTrue 恢复收尾校验，需重跑 resync 重建基线
+		CheckSync: bisync.CheckSyncFalse,
 		// rclone 默认 0 = 锁永不过期：进程崩溃/被杀后 workdir 的 .lck 永久有效，
 		// 之后每轮（含 resync）都以 "prior lock file found" 失败。2h 远大于单轮超时。
 		MaxLock: fs.Duration(2 * time.Hour),
@@ -323,6 +333,51 @@ func (site *Site) bisyncOptions(filtersFile string) *bisync.Options {
 		opt.ResyncMode = bisync.PreferNewer
 	}
 	return opt
+}
+
+// rcloneSlogHandler 把 rclone 库的 slog 日志桥接到本服务 logrus。
+// 不桥接时 bisync 的真实失败原因（"bisync aborted" 的详情 NOTICE/ERROR）
+// 无处输出，只能看到笼统的 aborted（2026-12-12 基线轮排查实测）。
+type rcloneSlogHandler struct{}
+
+func (rcloneSlogHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelInfo
+}
+
+func (rcloneSlogHandler) Handle(_ context.Context, r slog.Record) error {
+	msg := "rclone: " + r.Message
+	// vault 内 node_modules 有数千 symlink，rclone 每条发一个
+	// "Can't follow symlink without -L" NOTICE，不压会刷爆服务日志（无害且不可配置关闭）
+	if r.Level < slog.LevelWarn && strings.Contains(r.Message, "Can't follow symlink") {
+		return nil
+	}
+	if r.NumAttrs() > 0 {
+		var pairs []string
+		r.Attrs(func(a slog.Attr) bool {
+			pairs = append(pairs, fmt.Sprintf("%s=%v", a.Key, a.Value))
+			return true
+		})
+		msg += " " + strings.Join(pairs, " ")
+	}
+	switch {
+	case r.Level >= slog.LevelError:
+		logger.Errorln(msg)
+	case r.Level >= slog.LevelWarn:
+		logger.Warningln(msg)
+	default:
+		logger.Infoln(msg)
+	}
+	return nil
+}
+
+func (rcloneSlogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return rcloneSlogHandler{} }
+func (rcloneSlogHandler) WithGroup(_ string) slog.Handler      { return rcloneSlogHandler{} }
+
+var rcloneLoggerBridged sync.Once
+
+// bridgeRcloneLogger 只在首次进入 bisync 路径时执行一次，避免影响非 pull 部署
+func bridgeRcloneLogger() {
+	rcloneLoggerBridged.Do(func() { fs.SetLogger(rcloneSlogHandler{}) })
 }
 
 // startPullScheduler 每错峰槽位跑一轮调和，单 goroutine 天然不重叠。

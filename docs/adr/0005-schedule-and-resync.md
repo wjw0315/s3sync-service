@@ -31,3 +31,10 @@ vault 4.6GB / 114,517 文件，每轮 bisync ≈ 115+ 次列桶请求 + 本地�
 - 成本实测推翻上文保守倾向：161,747 对象 / 8.21GB 桶、48 轮/天，保守档每对象 1 次 HEAD ≈ 16.2 万次/轮 ≈ 7.8 元/天常态；owner 拍板默认开 `--use-server-modtime`（信 listing 的 LastModified 当 mtime），HEAD 归零，成本降 ~100 倍（~0.1 元/天）。
 - 代价即上文所述 mtime 精度损：LastModified 是上传时刻非真实 mtime；对本服务上传的对象（带 mtime 元数据，见 s3.go mtimeMetadata）可能出现「上传时刻 > 本地真实修改时刻」类误判，输家留 .conflictN 副本兜底。审查修正（同日，rclone v1.76.1 源码验证）：无元数据的异构上传（手机/owncloud）在两档下都回落 LastModified——保守档对它们无精度增益；保守档的真实收益 = 本服务上传对象按真实 mtime 裁决。
 - 已参数化为 `pull.use_server_mod_time` 三态：未配置默认 true（激进档）/ 显式 true / 显式 false（保守档，多端异构站点用）。改配置重启生效（reload 不重启调度器）；**档位切换使 `.lst` 快照 mtime 语义失配，切换后首轮须 resync 重建基线**。spec 见 `docs/specs/2026-12-12-pull-use-server-mod-time.md`
+
+## 实现记录（2026-12-12）：激进档配套 CheckSyncFalse
+
+- 激进档有原文未覆盖的硬坑：rclone resync/常态轮收尾在 `CheckSyncTrue`（默认）下逐文件比对两边 listing 的 modtime+size，而激进档 Path2 记 LastModified、Path1 记真实 mtime，本服务上传对象（带 mtime 元数据）恒不等 → 每轮 critical abort，报错还误导为 "run --resync to recover"。已在 bisyncOptions 固定 `CheckSync: CheckSyncFalse`；漂移安全由 max_delete_pct + .conflictN + MaxLock 承担。
+- 保守档（显式 use_server_mod_time=false）两端语义一致，如需恢复收尾校验可改回 CheckSyncTrue，但须 resync 重建基线（档位切换本就要求重建）。
+- rclone 库日志（slog）已桥接进服务 logrus（fs.SetLogger，进 bisync 路径时 once 注册）；此后 bisync 失败原因看 service.log 的 `rclone:` 前缀行。info 级 symlink NOTICE 已在桥接层过滤。
+- 排查全程与修复验证见 `docs/bugfix/detail/2026-12-12-bisync-checksync-usmt-abort.md`。
