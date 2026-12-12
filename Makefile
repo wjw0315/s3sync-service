@@ -61,4 +61,12 @@ clean:
 	rm -rf bin/s3sync-service*
 
 test:
+	GOFLAGS="-json" go test -race -timeout 8m ./... -coverprofile cover.out
+
+# macOS 本机缺 CLT 头时：SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk make test
+test-norace:
 	GOFLAGS="-json" go test -timeout 5m ./... -coverprofile cover.out
+
+# 真桶 E2E 探针：无 S3SYNC_E2E_* 凭据环境变量时自动 SKIP
+e2e:
+	./scripts/e2e-oss.sh
