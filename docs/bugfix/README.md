@@ -9,6 +9,7 @@ grep -rl '<关键词>' docs/bugfix/detail/
 
 | 日期 | 症状标签 | 现象（一句话） | 根因（关键词） | 状态 | 最后更新 | 详情 |
 |------|---------|--------------|--------------|------|---------|------|
+| 2026-12-12 | `测试` `端口冲突` `环境依赖` | 本机 `go test` 必红但没有任何 `--- FAIL` 行（CI 却绿） | 两个测试写死 9350/8090 端口，与本机常驻生产实例（LaunchAgent）抢端口；绑定失败走 `logger.Fatal` 直接杀死测试二进制，故无失败行 | 已修复 | 2026-12-12 | — |
 | 2026-12-12 | `OSS` `流量暴增` `Obsidian` `remotely-save` | 阿里云 OSS 12 月外网流出 356GB/¥149，12-10 起每天 94~162GB 无法归因 | 本机 Obsidian 的 remotely-save 插件对 obsidian-wjw 桶陷入循环同步，同一文件每小时被重复下载 109 次（15.3GB/h，UA=obsidian Electron、IP=本机出口）；触发点疑为 12-10 服务器镜像全量写桶后插件变更检测失灵；已禁用插件+杀进程止血 | 已修复 | 2026-12-12 | [detail/…](detail/2026-12-12-oss-bill-spike-remotely-save-loop.md) |
 | 2026-12-12 | `rclone` `bisync` `abort` | resync 轮每轮 1~3 分钟即失败，报 "Must run --resync" 但已在 resync 模式 | use_server_mod_time 激进档下两端 listing 的 modtime 语义不同（本地=真实 mtime/OSS=LastModified），rclone 默认收尾 checkSync 逐文件比对恒不等；且 rclone slog 日志未桥接，真实原因被吞 | 已修复 | 2026-12-12 | [详情](detail/2026-12-12-bisync-checksync-usmt-abort.md) |
 | 2026-12-12 | `Go` `指针` `panic守卫` | runBisync 裸解引用新增的 PullConfig.UseServerModTime *bool，绕过 setDefaults 直接构造 Site 的调用方会使无 recover 的调度 goroutine panic 整个进程（审查发现潜伏缺陷，非线上故障） | 指针三态字段的非 nil 只靠「生产路径必经 setDefaults 归一」的调用距离约定，无代码级不变量保障 | 已修复 | 2026-12-12 | — |
