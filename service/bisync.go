@@ -30,6 +30,9 @@ type PullConfig struct {
 	MaxDeletePct int           `yaml:"max_delete_pct"`    // 单轮删除占比上限（百分比，超则中止；rclone 语义，非条数）
 	Workdir      string        `yaml:"workdir"`           // bisync 快照/锁目录，绝不放 vault 内（ADR-0005）
 	FilterRules  []string      `yaml:"filter_rules,flow"` // 正则译不动时的手工 rclone 过滤规则兜底
+	// 三态：nil=未配置（setDefaults 归一为默认激进档）；true=激进；false=保守档
+	// （每对象 1 次 HEAD 拿真实 mtime）。spec: docs/specs/2026-12-12-pull-use-server-mod-time.md
+	UseServerModTime *bool `yaml:"use_server_mod_time"`
 }
 
 // PullStatus 暴露到 /info 的反向通路状态
@@ -264,6 +267,23 @@ func (site *Site) runBisync(parent context.Context) error {
 	ctx, ci := fs.AddConfig(parent)
 	ci.DryRun = site.Pull.DryRun
 	ci.MaxDelete = int64(site.Pull.MaxDeletePct)
+	// UseServerModTime 默认激进档（setDefaults 归一，2026-12-12 owner 拍板
+	// 反转 ADR-0005 保守结论）：信 listing 的 LastModified 当 mtime，省掉每
+	// 对象 1 次 HEAD（≈16 万次/轮 → 163 次 LIST/轮，成本降 ~100 倍）。
+	// 代价：LastModified 是上传时刻非真实 mtime，本服务上传的对象（带
+	// mtime 元数据，见 s3.go mtimeMetadata）可能「上传时刻 > 本地真实修改
+	// 时刻」误判（输家留 .conflictN 副本兜底）——需规避此类误判的站点
+	// 显式 false 退保守档，按真实 mtime 裁决；异构上传（手机/owncloud
+	// 不写元数据）两档都回落 LastModified，保守档对其无精度增益
+	// （审查修正 2026-12-12，rclone v1.76.1 源码验证）。
+	// 档位切换使 .lst 快照 mtime 语义失配，切换后首轮须 resync 重建基线。
+	// nil 守卫：setDefaults 归一后生产路径恒非 nil，此处兜底绕过 setDefaults 的
+	// 未来调用方（测试/新端点直接构造 Site），防无 recover 的调度 goroutine panic 整个进程
+	usmt := true
+	if site.Pull.UseServerModTime != nil {
+		usmt = *site.Pull.UseServerModTime
+	}
+	ci.UseServerModTime = usmt
 
 	fsLocal, err := fs.NewFs(ctx, site.LocalPath)
 	if err != nil {
