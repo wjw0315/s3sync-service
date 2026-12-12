@@ -20,6 +20,8 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -111,16 +113,37 @@ func TestReloadHandler(t *testing.T) {
 	}
 }
 
-func TestPrometheusExporter(t *testing.T) {
-	go prometheusExporter(9350, "/metrics")
-
-	// Give http server some time to start
-	time.Sleep(time.Second * 5)
-
-	resp, err := http.Get("http://127.0.0.1:9350/metrics")
+// freeLocalPort 取一个临时空闲端口：固定 9350 会与本机常驻的
+// s3sync-service 实例（LaunchAgent）抢端口，绑定失败走 logger.Fatal 直接杀死测试进程
+func freeLocalPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Error(err.Error())
+		t.Fatal(err)
 	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func TestPrometheusExporter(t *testing.T) {
+	port := freeLocalPort(t)
+	go prometheusExporter(port, "/metrics")
+
+	// 就绪即测：轮询代替固定 sleep
+	var resp *http.Response
+	var err error
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err = http.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err.Error())
+	}
+	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
 		t.Error(
@@ -132,16 +155,25 @@ func TestPrometheusExporter(t *testing.T) {
 
 func TestHttpServerr(t *testing.T) {
 	tstReloaderChan := make(chan bool)
+	port := freeLocalPort(t)
 
-	go httpServer(8090, tstReloaderChan)
+	go httpServer(port, tstReloaderChan)
 
-	// Give http server some time to start
-	time.Sleep(time.Second * 5)
-
-	resp, err := http.Get("http://127.0.0.1:8090/info")
-	if err != nil {
-		t.Error(err.Error())
+	// 就绪即测：轮询代替固定 sleep
+	var resp *http.Response
+	var err error
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err = http.Get(fmt.Sprintf("http://127.0.0.1:%d/info", port))
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	if err != nil {
+		t.Fatal(err.Error())
+	}
+	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
 		t.Error(
