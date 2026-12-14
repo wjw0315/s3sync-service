@@ -313,7 +313,33 @@ func (site *Site) runBisync(parent context.Context) error {
 	// 之外的路径再踩 -1 陷阱。
 	defer resetRcloneGlobalStats()
 
-	return bisync.Bisync(ctx, fsLocal, fsOSS, site.bisyncOptions(filtersFile))
+	runErr := func() error {
+		roundRcloneMsgs.reset()
+		return bisync.Bisync(ctx, fsLocal, fsOSS, site.bisyncOptions(filtersFile))
+	}()
+
+	// 自动兜底（issue #17）：一轮被打断会把 workdir 的基线写坏，之后每轮都在
+	// 1s 内以 "cannot find prior Path1 or Path2 listings" 失败，同步永久停摆，
+	// 直到人工 resync。这里检出该状态就地重跑一次带 Resync 的基线重建——
+	// 全量基线（95k 对象实测 55s）远低于停摆代价。
+	if autoResyncNeeded(runErr, ctx.Err(), roundRcloneMsgs.sawMissingPriorListings()) {
+		logger.Warningf("site %s: 检出 bisync 基线缺失（%s），自动执行一次 resync 重建基线（issue #17 兜底）",
+			site.Name, roundRcloneMsgs.lastSeen())
+		roundRcloneMsgs.reset()
+		retryOpt := site.bisyncOptions(filtersFile)
+		retryOpt.Resync = true
+		if retryErr := bisync.Bisync(ctx, fsLocal, fsOSS, retryOpt); retryErr != nil {
+			return fmt.Errorf("基线缺失后自动 resync 仍失败: %w", retryErr)
+		}
+		logger.Infof("site %s: 自动 resync 兜底成功，基线已重建", site.Name)
+		return nil
+	}
+	// 超时/取消打断的轮次要在 last_error 里说人话：用户看到的 "bisync aborted"
+	// 不足以判断「下一轮要不要人工 resync」，而本项目多数情况下会自动兜底。
+	if runErr != nil && ctx.Err() != nil {
+		return fmt.Errorf("本轮被超时/取消打断（%v），基线可能已损；下一轮若检出基线缺失将自动 resync: %w", ctx.Err(), runErr)
+	}
+	return runErr
 }
 
 // resetRcloneGlobalStats 清空进程级 rclone 统计并恢复裁剪配置。
@@ -371,6 +397,9 @@ func (rcloneSlogHandler) Handle(_ context.Context, r slog.Record) error {
 	if r.Level < slog.LevelWarn && strings.Contains(r.Message, "Can't follow symlink") {
 		return nil
 	}
+	// 只记关键错误：Bisync 返回的 err 是笼统的 "bisync aborted"，真实原因
+	// （如基线缺失）只出现在这里，供 runBisync 反查（issue #17）
+	roundRcloneMsgs.add(r.Message)
 	if r.NumAttrs() > 0 {
 		var pairs []string
 		r.Attrs(func(a slog.Attr) bool {
