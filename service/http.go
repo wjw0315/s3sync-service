@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"time"
 
+	pprof "net/http/pprof"
+
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -98,18 +100,42 @@ func handlerWrapper(fn http.HandlerFunc) http.HandlerFunc {
 // Prometheus exporter http server
 func prometheusExporter(metricsPort int, metricsPath string) {
 	logger.Infof("starting prometheus exporter on port %d and path %s", metricsPort, metricsPath)
-	http.Handle(metricsPath, promhttp.Handler())
-	logger.Fatalln(http.ListenAndServe(fmt.Sprintf(":%d", metricsPort), nil))
+	// Own mux, not DefaultServeMux: net/http/pprof's init registers its
+	// handlers there, and that mux must never be reachable from the network.
+	mux := http.NewServeMux()
+	mux.Handle(metricsPath, promhttp.Handler())
+	logger.Fatalln(http.ListenAndServe(fmt.Sprintf(":%d", metricsPort), mux))
+}
+
+// pprofHandler builds the mux used by the pprof server. It deliberately uses
+// its own ServeMux instead of http.DefaultServeMux: the http-port and
+// metrics-port servers listen on all interfaces via DefaultServeMux, so a
+// blanked import of net/http/pprof would expose /debug/pprof there too.
+func pprofHandler() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
+}
+
+// pprof http server, loopback only
+func pprofServer(pprofPort int) {
+	logger.Infof("starting pprof server on 127.0.0.1:%d", pprofPort)
+	logger.Fatalln(http.ListenAndServe(fmt.Sprintf("127.0.0.1:%d", pprofPort), pprofHandler()))
 }
 
 // API http server
 func httpServer(httpPort int, reloaderChan chan<- bool) {
 	logger.Infof("starting http server on port %d", httpPort)
 	reloadHandler := ReloadHandler{Chan: reloaderChan}
-	http.HandleFunc("/healthz", handlerWrapper(infoHandler))
-	http.HandleFunc("/info", handlerWrapper(infoHandler))
-	http.HandleFunc("/reload", handlerWrapper(reloadHandler.handler))
-	logger.Fatalln(http.ListenAndServe(fmt.Sprintf(":%d", httpPort), nil))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", handlerWrapper(infoHandler))
+	mux.HandleFunc("/info", handlerWrapper(infoHandler))
+	mux.HandleFunc("/reload", handlerWrapper(reloadHandler.handler))
+	logger.Fatalln(http.ListenAndServe(fmt.Sprintf(":%d", httpPort), mux))
 }
 
 // Info resource handler
