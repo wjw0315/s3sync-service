@@ -347,6 +347,10 @@ func syncSites(config *Config, uploadCh chan<- UploadCFG,
 			if caps.pull {
 				site.startPullScheduler(context.Background())
 			}
+			// restic 备份通路：独立仓库/调度/状态（issue #9 切片③）
+			if caps.backup {
+				site.startBackupScheduler(context.Background())
+			}
 			// Fetch S3 objects
 			if caps.initialWalk {
 				awsItems, err := site.getAwsS3ItemMap()
