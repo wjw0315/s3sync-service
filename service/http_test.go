@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,7 @@ func TestInfoHandler(t *testing.T) {
 		config.ChecksumWorkers,
 		config.LogLevel,
 		nil, // PULL：测试配置未启用反向通路
+		nil, // BACKUP：测试配置未启用备份
 	})
 	if err != nil {
 		t.Error(err.Error())
@@ -180,5 +182,38 @@ func TestHttpServerr(t *testing.T) {
 			"server returned unexpected status: got", resp.Status,
 			"expected 200",
 		)
+	}
+}
+
+// /info 暴露备份通路状态（issue #9 切片④）：Backup.Enabled 站点进 BACKUP 块
+func TestInfoHandlerBackupBlock(t *testing.T) {
+	origSites := config.Sites
+	t.Cleanup(func() { config.Sites = origSites })
+
+	site := newBackupTestSite("restic")
+	site.Backup.Enabled = true
+	config.Sites = []Site{*site}
+
+	status := GetBackupStatus(site.Name)
+	backupStatuses.Delete(site.Name)
+	t.Cleanup(func() { backupStatuses.Delete(site.Name) })
+	status = GetBackupStatus(site.Name)
+	status.Lock()
+	status.LastSnapshotID = "deadbeef1234"
+	status.LastError = "boom"
+	status.Unlock()
+
+	req, err := http.NewRequest("GET", "/info", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	http.HandlerFunc(infoHandler).ServeHTTP(rr, req)
+
+	body := rr.Body.String()
+	for _, want := range []string{"BACKUP", "backup-site", "deadbeef1234", "boom", "last_snapshot_id"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/info 响应缺少 %s: %s", want, body)
+		}
 	}
 }

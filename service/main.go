@@ -81,6 +81,16 @@ var (
 		},
 		[]string{"local_path", "bucket", "bucket_path", "site", "scope"},
 	)
+
+	lastBackupSuccessMetric = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "s3sync",
+			Subsystem: "backup",
+			Name:      "last_success_timestamp",
+			Help:      "Unix timestamp of the last successful backup cycle",
+		},
+		[]string{"local_path", "site"},
+	)
 )
 
 // UploadCFG - structure for the upload queue

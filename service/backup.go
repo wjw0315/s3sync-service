@@ -104,6 +104,17 @@ func GetBackupStatus(siteName string) *BackupStatus {
 	return v.(*BackupStatus)
 }
 
+// backupErrorInc 备份通路失败计数（scope=backup；仓库桶三件套入标签，
+// 与同步桶的 local/cloud scope 区分，告警可按桶分面）
+func (site *Site) backupErrorInc() {
+	errorsMetric.WithLabelValues(site.LocalPath, site.Backup.RepoBucket, site.Backup.RepoPrefix, site.Name, "backup").Inc()
+}
+
+// markBackupSuccess 更新最近一次成功备份的时间戳 gauge
+func (site *Site) markBackupSuccess() {
+	lastBackupSuccessMetric.WithLabelValues(site.LocalPath, site.Name).SetToCurrentTime()
+}
+
 // resticRepository 构造 restic S3 backend 仓库地址 s3:https://<endpoint>/<bucket>[/<prefix>]。
 // endpoint 缺 scheme 时补 https://（与 rclone remote 的处理口径一致）。
 func (site *Site) resticRepository() string {
@@ -234,11 +245,13 @@ func (site *Site) runBackupCycle(ctx context.Context) (string, error) {
 	if _, err := site.runRestic(ctx, site.backupArgs("snapshots")); err != nil {
 		logger.Infof("site %s: restic 仓库不存在，尝试初始化: %v", site.Name, err)
 		if _, err := site.runRestic(ctx, site.backupArgs("init")); err != nil {
+			site.backupErrorInc()
 			return "", fmt.Errorf("仓库初始化失败: %w", err)
 		}
 	}
 	out, err := site.runRestic(ctx, site.backupArgs("backup"))
 	if err != nil {
+		site.backupErrorInc()
 		return "", err
 	}
 	sid := parseSnapshotID(out)
@@ -246,6 +259,7 @@ func (site *Site) runBackupCycle(ctx context.Context) (string, error) {
 	// forget 失败不判整轮失败：快照已落地，保留策略下轮重试即可
 	if argv := site.backupArgs("forget"); argv != nil {
 		if _, err := site.runRestic(ctx, argv); err != nil {
+			site.backupErrorInc()
 			logger.Warningf("site %s: forget 本轮失败（快照不受影响）: %v", site.Name, err)
 		}
 	}
@@ -268,6 +282,7 @@ func (site *Site) startBackupScheduler(parent context.Context) {
 		status.Lock()
 		status.LastError = msg
 		status.Unlock()
+		site.backupErrorInc()
 		logger.Errorf("site %s: %s", site.Name, msg)
 		return
 	}
@@ -319,6 +334,7 @@ func (site *Site) startBackupScheduler(parent context.Context) {
 				status.LastError = ""
 				status.LastSnapshotID = sid
 				status.LastSuccess = started.Format(time.RFC3339)
+				site.markBackupSuccess()
 				logger.Infof("site %s: 备份本轮完成 snapshot=%s, 耗时 %s", site.Name, sid, status.LastDuration)
 			}
 			status.Unlock()
@@ -330,6 +346,7 @@ func (site *Site) startBackupScheduler(parent context.Context) {
 					_, perr := site.runRestic(pctx, site.backupArgs("prune"))
 					pcancel()
 					if perr != nil {
+						site.backupErrorInc()
 						logger.Warningf("site %s: prune 失败（下轮重试）: %v", site.Name, perr)
 					} else {
 						lastPruneAt = time.Now()
@@ -340,6 +357,7 @@ func (site *Site) startBackupScheduler(parent context.Context) {
 					_, cerr := site.runRestic(cctx, site.backupArgs("check"))
 					ccancel()
 					if cerr != nil {
+						site.backupErrorInc()
 						logger.Warningf("site %s: check 失败（下轮重试）: %v", site.Name, cerr)
 					} else {
 						lastCheckAt = time.Now()

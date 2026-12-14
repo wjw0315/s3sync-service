@@ -21,6 +21,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -312,4 +313,36 @@ func TestStartBackupSchedulerResticMissing(t *testing.T) {
 	}
 	// 可重复调用不 panic
 	site.startBackupScheduler(context.Background())
+}
+
+// 备份通路 metrics：成功打 last_success_timestamp gauge，失败计 errorsMetric backup scope
+func TestBackupMetrics(t *testing.T) {
+	site := newBackupTestSite("restic")
+
+	// 成功时间戳 gauge
+	site.markBackupSuccess()
+	if v := testutil.ToFloat64(lastBackupSuccessMetric.WithLabelValues(site.LocalPath, site.Name)); v <= 0 {
+		t.Errorf("markBackupSuccess 后 gauge 应 > 0, got %v", v)
+	}
+
+	// 失败计数：init 永远失败的 stub（snapshots 与 init 都非 0 退出）
+	recordPath := filepath.Join(t.TempDir(), "record.log")
+	t.Setenv("STUB_RECORD", recordPath)
+	failStub := filepath.Join(t.TempDir(), "restic-fail")
+	script := `#!/bin/sh
+printf 'ARGV:%s\n' "$*" >> "$STUB_RECORD"
+exit 3
+`
+	if err := os.WriteFile(failStub, []byte(script), 0o755); err != nil {
+		t.Fatalf("写 fail stub 失败: %v", err)
+	}
+	site2 := newBackupTestSite(failStub)
+	errScope := testutil.ToFloat64(errorsMetric.WithLabelValues(site2.LocalPath, site2.Backup.RepoBucket, site2.Backup.RepoPrefix, site2.Name, "backup"))
+	if _, err := site2.runBackupCycle(context.Background()); err == nil {
+		t.Fatalf("init 失败的 stub 应让 runBackupCycle 报错")
+	}
+	got := testutil.ToFloat64(errorsMetric.WithLabelValues(site2.LocalPath, site2.Backup.RepoBucket, site2.Backup.RepoPrefix, site2.Name, "backup"))
+	if got != errScope+1 {
+		t.Errorf("备份失败应使 errorsMetric(backup) +1: before=%v after=%v", errScope, got)
+	}
 }
