@@ -447,6 +447,9 @@ func (site *Site) startPullScheduler(parent context.Context) {
 				logger.Infof("site %s: bisync 本轮完成, 耗时 %s", site.Name, status.LastDuration)
 			}
 			status.Unlock()
+			// 轮已收尾、状态已落定——这里是唯一的轮间窗口，内存护栏检查
+			// 只在此处运行，结构上不可能打断进行中的 bisync 轮
+			site.checkMemoryWatchdog()
 		}
 	}()
 }
