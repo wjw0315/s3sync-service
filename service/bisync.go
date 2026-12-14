@@ -18,6 +18,7 @@ import (
 
 	"github.com/rclone/rclone/cmd/bisync"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/accounting"
 )
 
 // PullConfig 配置 OSS→本地的反向调和通路（rclone bisync，ADR-0001~0005）。
@@ -301,7 +302,26 @@ func (site *Site) runBisync(parent context.Context) error {
 		return err
 	}
 
+	// 轮末必须重置 rclone 进程级统计，否则线性泄漏（#11/#12）：
+	// bisync 的 march 阶段给每个被 list 的文件/目录建一个进度显示用的
+	// checking Transfer（ForObject/ForDir → StatsInfo.AddTransfer），全部
+	// append 进 GlobalStats().startedTransfers；fastCopy 又对该单例设
+	// SetMaxCompletedTransfers(-1)（graceful shutdown 留全量清单）使
+	// PruneTransfers 永久失效且轮末不复位——库模式长驻进程实测 ≈8MB/轮
+	// 线性累积（6.5h/95 轮 ≈ 776MB live heap）。ResetCounters 无条件
+	// 置空 startedTransfers；maxCompletedTransfers 恢复包默认值，防 bisync
+	// 之外的路径再踩 -1 陷阱。
+	defer resetRcloneGlobalStats()
+
 	return bisync.Bisync(ctx, fsLocal, fsOSS, site.bisyncOptions(filtersFile))
+}
+
+// resetRcloneGlobalStats 清空进程级 rclone 统计并恢复裁剪配置。
+// 必须在每轮 bisync 结束（含出错路径）后调用。
+func resetRcloneGlobalStats() {
+	gs := accounting.GlobalStats()
+	gs.ResetCounters()
+	gs.SetMaxCompletedTransfers(accounting.MaxCompletedTransfers)
 }
 
 // bisyncOptions 组装单轮 bisync 的参数（纯函数，便于回归测试）
