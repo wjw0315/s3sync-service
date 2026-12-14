@@ -53,7 +53,9 @@ type Site struct {
 	Inclusions      []string      `yaml:",flow"`
 	WatchInterval   time.Duration `yaml:"watch_interval"`
 	S3OpsRetries    int           `yaml:"s3_ops_retries"`
+	SyncMode        string        `yaml:"sync_mode"` // none|push|bisync，未配置按 pull.enabled 推导（issue #9）
 	Pull            PullConfig    `yaml:"pull" faker:"-"`
+	Backup          BackupConfig  `yaml:"backup" faker:"-"`
 	client          *s3.Client
 }
 
