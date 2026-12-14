@@ -173,5 +173,9 @@ Notes:
 - The scheduler captures the site config at load time. After `/reload`, the pull settings
   (credentials, filters, interval, offset) keep their old values — restart the service to change them.
 - A stale bisync lock expires after 2 hours, so a crash cannot wedge the schedule forever.
+- A round interrupted by its timeout can leave the bisync snapshot unusable; the next round then
+  fails immediately with `cannot find prior Path1 or Path2 listings`. The service detects that and
+  re-runs the round once with `--resync` to rebuild the baseline automatically (the round's
+  `last_error` says when it decided not to, e.g. the timeout already consumed the whole budget).
 
 ---
