@@ -109,6 +109,7 @@ func Start() {
 		httpPort    int
 		metricsPort int
 		metricsPath string
+		pprofPort   int
 	)
 
 	// Read command line args
@@ -117,6 +118,7 @@ func Start() {
 	flag.IntVar(&httpPort, "http-port", 8090, "Port for internal HTTP server, 0 to disable")
 	flag.IntVar(&metricsPort, "metrics-port", 9350, "Prometheus exporter port, 0 to disable the exporter")
 	flag.StringVar(&metricsPath, "metrics-path", "/metrics", "Prometheus exporter path")
+	flag.IntVar(&pprofPort, "pprof-port", 0, "net/http/pprof port bound to 127.0.0.1 only, 0 to disable")
 	flag.Parse()
 
 	status = "STARTING"
@@ -160,6 +162,11 @@ func Start() {
 	// Start prometheus exporter
 	if metricsPort != 0 {
 		go prometheusExporter(metricsPort, metricsPath)
+	}
+
+	// Start pprof server (loopback only)
+	if pprofPort != 0 {
+		go pprofServer(pprofPort)
 	}
 
 	signal.Notify(mainStopperChan, syscall.SIGINT, syscall.SIGTERM)

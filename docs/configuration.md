@@ -30,7 +30,11 @@ Usage of ./s3sync-service:
     	Prometheus exporter path (default "/metrics")
   -metrics-port string
     	Prometheus exporter port, 0 to disable the exporter (default "9350")
+  -pprof-port int
+    	net/http/pprof port bound to 127.0.0.1 only, 0 to disable (default 0)
 ```
+
+`-pprof-port` 仅供内存/CPU 泄漏诊断用（issue #11）：开启后 `curl http://127.0.0.1:<port>/debug/pprof/heap -o heap.prof` 抓 heap profile。它只绑定 loopback；http-port/metrics-port 使用独立 mux，不暴露 pprof。默认关闭，LaunchAgent/部署模板按需开启。
 
 # Example configuration
 
