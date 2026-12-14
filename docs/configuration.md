@@ -110,7 +110,9 @@ sites:
 | exclusions | List of regex filters for exclusions, please consult with [Go regex syntax](https://github.com/google/re2/wiki/Syntax) for more details | n/a | no |
 | inclusions | List of regex filters for inclusions, please consult with [Go regex syntax](https://github.com/google/re2/wiki/Syntax) for more details, **`exclusions` have higher priority.** | `[".*"]` | no |
 | s3_ops_retries | Number of retries for upload and delete operations | `global.s3_ops_retries` | no |
+| sync_mode | Site capability: `push` (watcher realtime upload only, default), `bisync` (push + reverse path), or `none` (no sync — pairs with a `backup`-only site). Unset falls back to `pull.enabled` (`bisync`) / `push` | derived from `pull.enabled` | no |
 | pull | Reverse path (OSS → local) reconciliation, see below | disabled | no |
+| backup | restic snapshot backup path, see below | disabled | no |
 
 ---
 
@@ -159,3 +161,55 @@ Notes:
 - A stale bisync lock expires after 2 hours, so a crash cannot wedge the schedule forever.
 
 ---
+
+---
+
+# Backup (restic) options
+
+The optional `backup` block snapshots `local_path` into a restic repository on every schedule
+tick using the `restic` binary as a child process (ADR-0006). The repository lives in its own
+bucket/prefix, physically separate from the sync mirror. The repo password and object-storage
+credentials are passed through child-process environment variables only — never on the argv.
+Site `exclusions` are reused: untranslatable regexes are kept with a warning (backup errs on
+the side of including more, the opposite of the pull path). Status is exposed at `/info` under
+`BACKUP`; see the [restore SOP](backup-restore-sop.md) for recovery.
+
+```yaml
+sites:
+  - name: JiaweiWu
+    local_path: /Users/you/vault
+    sync_mode: none          # backup-only site
+    backup:
+      enabled: true
+      repo_bucket: my-restic-bucket
+      repo_endpoint: https://oss-cn-hangzhou.aliyuncs.com
+      repo_prefix: vault
+      password: keep-this-offline-too
+      interval: 24h
+      retention:
+        keep_daily: 7
+        keep_weekly: 4
+```
+
+| Variable | Description | Default | Required |
+|----------|-------------|---------|----------|
+| enabled | Enable restic backups for this site | `false` | no |
+| repo_bucket | Bucket holding the restic repository — use a bucket separate from the sync bucket | n/a | yes |
+| repo_endpoint | Object storage endpoint for the repo bucket | n/a | yes |
+| repo_prefix | Prefix inside the repo bucket | repo root | no |
+| password | restic repository password. **Lost password = unrecoverable repository**; keep an offline copy | n/a | yes |
+| interval | Backup cycle period (Go duration) | `24h` | no |
+| offset | Phase offset on the interval grid for staggering | `0` | no |
+| retention | `keep_daily`/`keep_weekly`/`keep_monthly` passed to `restic forget`; all zero disables forget | all `0` | no |
+| prune_interval | `restic prune` maintenance period | `168h` | no |
+| check_interval | `restic check` maintenance period | `168h` | no |
+| restic_path | restic binary (PATH name or absolute path); validated at startup — a missing binary disables only this site's backups | `restic` | no |
+
+Notes:
+
+- The repository is created automatically on the first cycle (`init` is idempotent, probed via
+  `restic snapshots`).
+- `forget` never runs `--prune`; prune and check run on their own periods, serialised after a
+  successful backup cycle.
+- Changing any `backup` value requires a service restart: like the pull path, the scheduler
+  captures the site struct at startup and `/reload` does not restart it.
