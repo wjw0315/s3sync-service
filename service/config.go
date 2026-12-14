@@ -30,19 +30,22 @@ import (
 
 // Config structure - contains lst of Site options
 type Config struct {
-	AccessKey         string        `yaml:"access_key"`
-	SecretAccessKey   string        `yaml:"secret_access_key"`
-	AwsRegion         string        `yaml:"aws_region"`
-	LogLevel          string        `yaml:"loglevel"`
-	UploadQueueBuffer int           `yaml:"upload_queue_buffer"`
-	UploadWorkers     int           `yaml:"upload_workers"`
-	ChecksumWorkers   int           `yaml:"checksum_workers"`
-	WatchInterval     time.Duration `yaml:"watch_interval"`
-	S3OpsRetries      int           `yaml:"s3_ops_retries"`
-	Sites             []Site        `yaml:",flow"`
+	AccessKey         string               `yaml:"access_key"`
+	SecretAccessKey   string               `yaml:"secret_access_key"`
+	AwsRegion         string               `yaml:"aws_region"`
+	LogLevel          string               `yaml:"loglevel"`
+	UploadQueueBuffer int                  `yaml:"upload_queue_buffer"`
+	UploadWorkers     int                  `yaml:"upload_workers"`
+	ChecksumWorkers   int                  `yaml:"checksum_workers"`
+	WatchInterval     time.Duration        `yaml:"watch_interval"`
+	S3OpsRetries      int                  `yaml:"s3_ops_retries"`
+	MemoryWatchdog    MemoryWatchdogConfig `yaml:"memory_watchdog" faker:"-"`
+	Sites             []Site               `yaml:",flow"`
 }
 
 func (cfg *Config) setDefaults() {
+	cfg.MemoryWatchdog.setDefaults()
+
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
 	}
@@ -82,6 +85,7 @@ func (cfg *Config) DeepCopy() *Config {
 		ChecksumWorkers:   cfg.ChecksumWorkers,
 		WatchInterval:     cfg.WatchInterval,
 		S3OpsRetries:      cfg.S3OpsRetries,
+		MemoryWatchdog:    cfg.MemoryWatchdog,
 	}
 
 	for _, site := range cfg.Sites {
@@ -99,7 +103,9 @@ func (cfg *Config) DeepCopy() *Config {
 			WatchInterval:   site.WatchInterval,
 			S3OpsRetries:    site.S3OpsRetries,
 			Pull:            site.Pull,
-			client:          site.client,
+			// watchdog 运行态不复制：reload 后观察历史重新开始
+			MemoryWatchdog: site.MemoryWatchdog,
+			client:         site.client,
 		}
 		siteCopy.Exclusions = append(siteCopy.Exclusions, site.Exclusions...)
 		siteCopy.Inclusions = append(siteCopy.Inclusions, site.Inclusions...)

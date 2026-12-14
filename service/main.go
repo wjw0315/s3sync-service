@@ -205,6 +205,7 @@ func Start() {
 					// Reset metrics
 					for _, site := range config.Sites {
 						site.setDefaults(config)
+						site.MemoryWatchdog = config.MemoryWatchdog
 						sizeMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name).Set(0)
 						objectsMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name).Set(0)
 						errorsMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name, "local").Set(0)
@@ -308,6 +309,8 @@ func syncSites(config *Config, uploadCh chan<- UploadCFG,
 	for _, site := range config.Sites {
 		go func(site Site) {
 			site.setDefaults(config)
+			// 根级 memory_watchdog 显式传导（进程级护栏，site 级 yaml 不接受）
+			site.MemoryWatchdog = config.MemoryWatchdog
 			wg.Add(1)
 			// Initi S3 session
 			site.getS3Session()
