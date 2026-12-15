@@ -243,8 +243,18 @@ func TestRunResticCancelNoHang(t *testing.T) {
 	}
 }
 
-// 备份轮：仓库不存在 → 自动 init；快照 ID 解析；forget 按保留策略执行
+// 备份轮：仓库不存在 → 自动 init；快照 ID 解析；写恢复映射资料；forget 按保留策略执行
 func TestRunBackupCycle(t *testing.T) {
+	origPut := putBackupMetadata
+	t.Cleanup(func() { putBackupMetadata = origPut })
+	var metaKeys []string
+	var metaBody []byte
+	putBackupMetadata = func(ctx context.Context, s *Site, body []byte) error {
+		metaKeys = append(metaKeys, backupMetaKey(s.Name))
+		metaBody = body
+		return nil
+	}
+
 	recordPath := filepath.Join(t.TempDir(), "record.log")
 	stubPath := writeFakeRestic(t, recordPath)
 	site := newBackupTestSite(stubPath)
@@ -260,6 +270,19 @@ func TestRunBackupCycle(t *testing.T) {
 	for _, want := range []string{"ARGV:snapshots", "ARGV:init", "ARGV:backup", "ARGV:forget"} {
 		if !strings.Contains(rec, want) {
 			t.Errorf("备份轮记录缺少 %s\n%s", want, rec)
+		}
+	}
+	if len(metaKeys) != 1 || metaKeys[0] != "s3sync-backup-meta/backup-site.json" {
+		t.Errorf("映射资料 key = %v, want [s3sync-backup-meta/backup-site.json]", metaKeys)
+	}
+	for _, want := range []string{`"site_name": "backup-site"`, `"local_path": "/data/backup-site"`, `"restic_repository": "s3:https://oss-cn-test.aliyuncs.com/restic-bucket/repos/site"`} {
+		if !strings.Contains(string(metaBody), want) {
+			t.Errorf("映射资料缺少 %s:\n%s", want, metaBody)
+		}
+	}
+	for _, secret := range []string{"test-repo-password", "AKTESTNOTASECRET", "SKTESTNOTASECRET"} {
+		if strings.Contains(string(metaBody), secret) {
+			t.Errorf("映射资料不得包含密钥 %q:\n%s", secret, metaBody)
 		}
 	}
 
@@ -286,6 +309,19 @@ func TestRunBackupCycle(t *testing.T) {
 	}
 	if rec3 := readRecord(t, recordPath3); strings.Contains(rec3, "ARGV:forget") {
 		t.Errorf("retention 全零时不应 forget:\n%s", rec3)
+	}
+}
+
+func TestBackupMetaKey(t *testing.T) {
+	tests := []struct{ siteName, want string }{
+		{"vault", "s3sync-backup-meta/vault.json"},
+		{"bucket/path", "s3sync-backup-meta/bucket_path.json"},
+		{"a:b", "s3sync-backup-meta/a_b.json"},
+	}
+	for _, tt := range tests {
+		if got := backupMetaKey(tt.siteName); got != tt.want {
+			t.Errorf("backupMetaKey(%q) = %q, want %q", tt.siteName, got, tt.want)
+		}
 	}
 }
 
