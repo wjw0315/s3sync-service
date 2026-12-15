@@ -119,6 +119,7 @@ func Start() {
 		httpPort    int
 		metricsPort int
 		metricsPath string
+		pprofPort   int
 	)
 
 	// Read command line args
@@ -127,6 +128,7 @@ func Start() {
 	flag.IntVar(&httpPort, "http-port", 8090, "Port for internal HTTP server, 0 to disable")
 	flag.IntVar(&metricsPort, "metrics-port", 9350, "Prometheus exporter port, 0 to disable the exporter")
 	flag.StringVar(&metricsPath, "metrics-path", "/metrics", "Prometheus exporter path")
+	flag.IntVar(&pprofPort, "pprof-port", 0, "net/http/pprof port bound to 127.0.0.1 only, 0 to disable")
 	flag.Parse()
 
 	status = "STARTING"
@@ -172,6 +174,11 @@ func Start() {
 		go prometheusExporter(metricsPort, metricsPath)
 	}
 
+	// Start pprof server (loopback only)
+	if pprofPort != 0 {
+		go pprofServer(pprofPort)
+	}
+
 	signal.Notify(mainStopperChan, syscall.SIGINT, syscall.SIGTERM)
 
 	// Start main worker
@@ -208,6 +215,7 @@ func Start() {
 					// Reset metrics
 					for _, site := range config.Sites {
 						site.setDefaults(config)
+						site.MemoryWatchdog = config.MemoryWatchdog
 						sizeMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name).Set(0)
 						objectsMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name).Set(0)
 						errorsMetric.WithLabelValues(site.LocalPath, site.Bucket, site.BucketPath, site.Name, "local").Set(0)
@@ -336,6 +344,8 @@ func syncSites(config *Config, uploadCh chan<- UploadCFG,
 	for _, site := range config.Sites {
 		go func(site Site) {
 			site.setDefaults(config)
+			// 根级 memory_watchdog 显式传导（进程级护栏，site 级 yaml 不接受）
+			site.MemoryWatchdog = config.MemoryWatchdog
 			caps := effectiveCapabilities(site)
 			wg.Add(1)
 			// Initi S3 session

@@ -217,3 +217,43 @@ func TestInfoHandlerBackupBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestPprofHandler(t *testing.T) {
+	ts := httptest.NewServer(pprofHandler())
+	defer ts.Close()
+
+	for _, path := range []string{"/debug/pprof/", "/debug/pprof/heap", "/debug/pprof/cmdline", "/debug/pprof/symbol"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err.Error())
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("pprof mux %s: got %d, want 200", path, resp.StatusCode)
+		}
+	}
+
+	// 安全属性（端到端）：net/http/pprof 的 init 会把 handler 注册进
+	// DefaultServeMux，曾因此随 http-port/metrics-port 的全接口监听漏到公网。
+	// 三个 server 必须各用各的 mux，DefaultServeMux 无人监听——
+	// 验法：对 httpServer 实际监听的端口请求 /debug/pprof 必须 404。
+	pprofLeakPort := freeLocalPort(t)
+	go httpServer(pprofLeakPort, make(chan bool))
+	deadline := time.Now().Add(5 * time.Second)
+	var leakResp *http.Response
+	var err error
+	for time.Now().Before(deadline) {
+		leakResp, err = http.Get(fmt.Sprintf("http://127.0.0.1:%d/debug/pprof/", pprofLeakPort))
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err.Error())
+	}
+	leakResp.Body.Close()
+	if leakResp.StatusCode != http.StatusNotFound {
+		t.Errorf("httpServer must not serve /debug/pprof/: got %d, want 404", leakResp.StatusCode)
+	}
+}

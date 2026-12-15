@@ -24,6 +24,14 @@ upload_workers: 5
 checksum_workers: 5
 watch_interval: 30s
 s3_ops_retries: 3
+# 内存护栏（默认开启，以下是默认值，可整段省略）：
+# 轮末强制 GC 后取 live heap，超 max_heap_mb 或连续 consecutive_rounds 轮
+# 每轮增长 ≥ min_growth_mb 时记日志并自愈退出，交 launchd/k8s 拉起。
+memory_watchdog:
+  enabled: true
+  max_heap_mb: 1024
+  consecutive_rounds: 4
+  min_growth_mb: 1
 sites:
 - name: my-precious-data
   local_path: /some/local/path

@@ -56,7 +56,12 @@ type Site struct {
 	SyncMode        string        `yaml:"sync_mode"` // none|push|bisync，未配置按 pull.enabled 推导（issue #9）
 	Pull            PullConfig    `yaml:"pull" faker:"-"`
 	Backup          BackupConfig  `yaml:"backup" faker:"-"`
-	client          *s3.Client
+	// MemoryWatchdog 从根级 memory_watchdog 段复制而来（yaml:"-" 不接受 site 级配置），
+	// heap 是进程级指标，护栏统一全局配置
+	MemoryWatchdog MemoryWatchdogConfig `yaml:"-" faker:"-"`
+	client         *s3.Client
+	// watchdog 轮末 heap 观察器，checkMemoryWatchdog 懒初始化（调度 goroutine 串行访问）
+	watchdog *memoryWatchdog
 }
 
 func generateS3Key(bucketPath string, localPath string, filePath string) string {

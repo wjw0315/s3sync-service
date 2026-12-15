@@ -1,13 +1,18 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/rclone/rclone/cmd/bisync"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/filter"
 )
 
@@ -246,5 +251,48 @@ func TestBisyncOptions(t *testing.T) {
 	o = site.bisyncOptions("/f")
 	if o.ResyncMode != bisync.PreferNewer || !o.Resync {
 		t.Errorf("初始化轮应 Resync+PreferNewer, got %+v", o)
+	}
+}
+
+// 回归（#11/#12）：bisync 每轮给进程级 GlobalStats() 设
+// SetMaxCompletedTransfers(-1) 且不复位，march 阶段每个 listing 对象一个
+// checking Transfer 全部滞留 startedTransfers（PruneTransfers 在 -1 下直接
+// return false），长驻进程 ≈8MB/轮线性泄漏。resetRcloneGlobalStats 必须
+// ①置空滞留 Transfer（ResetCounters）②解除 -1 陷阱恢复默认裁剪。
+func TestResetRcloneGlobalStats(t *testing.T) {
+	gs := accounting.GlobalStats()
+	t.Cleanup(resetRcloneGlobalStats)
+	ctx := context.Background()
+
+	// startedTransfers 无导出读口，反射读取；rclone 升级改字段名时跳过
+	// 而非误报（泄漏路径另有部署期 pprof 20 轮验收兜底，见 #12）。
+	startedLen := func() int {
+		rv := reflect.ValueOf(gs).Elem().FieldByName("startedTransfers")
+		if !rv.IsValid() {
+			t.Skip("rclone StatsInfo.startedTransfers 字段不存在，疑似升级改名")
+		}
+		return reflect.NewAt(rv.Type(), unsafe.Pointer(rv.UnsafeAddr())).Elem().Len()
+	}
+	addDoneTransfers := func(prefix string) {
+		for i := 0; i < accounting.MaxCompletedTransfers+50; i++ {
+			tr := gs.NewTransferRemoteSize(fmt.Sprintf("%s/file-%d", prefix, i), 1, nil, nil)
+			tr.Done(ctx, nil)
+		}
+	}
+
+	// 前置（泄漏复现）：-1 下一轮的 Transfer 全量滞留
+	gs.SetMaxCompletedTransfers(-1)
+	addDoneTransfers("leak")
+	if n := startedLen(); n != accounting.MaxCompletedTransfers+50 {
+		t.Fatalf("前置不成立：-1 下应 %d 个全量滞留，got %d", accounting.MaxCompletedTransfers+50, n)
+	}
+
+	resetRcloneGlobalStats()
+
+	// 复位后同等追加应被裁剪回有界（max + 少量 in-flight 余量），
+	// 而非随轮数无界累积。
+	addDoneTransfers("post")
+	if n := startedLen(); n > accounting.MaxCompletedTransfers+10 {
+		t.Fatalf("复位后 startedTransfers 应有界（≤%d），got %d", accounting.MaxCompletedTransfers+10, n)
 	}
 }

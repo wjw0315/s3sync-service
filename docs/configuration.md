@@ -30,7 +30,11 @@ Usage of ./s3sync-service:
     	Prometheus exporter path (default "/metrics")
   -metrics-port string
     	Prometheus exporter port, 0 to disable the exporter (default "9350")
+  -pprof-port int
+    	net/http/pprof port bound to 127.0.0.1 only, 0 to disable (default 0)
 ```
+
+`-pprof-port` 仅供内存/CPU 泄漏诊断用（issue #11）：开启后 `curl http://127.0.0.1:<port>/debug/pprof/heap -o heap.prof` 抓 heap profile。它只绑定 loopback；http-port/metrics-port 使用独立 mux，不暴露 pprof。默认关闭，LaunchAgent/部署模板按需开启。
 
 # Example configuration
 
@@ -43,6 +47,12 @@ upload_workers: 5
 checksum_workers: 5
 watch_interval: 30s
 s3_ops_retries: 3
+# 内存护栏（默认开启，以下为默认值，可整段省略）
+memory_watchdog:
+  enabled: true
+  max_heap_mb: 1024
+  consecutive_rounds: 4
+  min_growth_mb: 1
 sites:
 - name: my-precious-data
   local_path: /some/local/path
@@ -89,6 +99,12 @@ sites:
 | upload_workers | Number of upload workers for the service | `10` | no |
 | watch_interval | Interval for file system watcher in format of number and a unit suffix. Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h". | `1000ms` | no |
 | s3_ops_retries | Number of retries for upload and delete operations | `5` | no |
+| memory_watchdog.enabled | 内存护栏开关（三态：不写=开启，写 `false` 才关闭）。轮末检查 live heap，超 `max_heap_mb` 或连续 `consecutive_rounds` 轮每轮增长 ≥ `min_growth_mb` 时记日志并自愈退出，交 launchd KeepAlive / k8s 拉起。检查只发生在 bisync 轮结束后的轮间窗口，绝不打断进行中的轮。 | `true` | no |
+| memory_watchdog.max_heap_mb | live heap 绝对上限（MB），轮末强制 GC 后采样。默认对 16GB 机器安全（常态轮后 live ~100MB，10 倍余量）。 | `1024` | no |
+| memory_watchdog.consecutive_rounds | 触发自愈所需的连续增长轮数。 | `4` | no |
+| memory_watchdog.min_growth_mb | 计入「增长」的单轮最小增量（MB），低于此不计——vault 自然增长（KB 级/轮）不会累积误判。 | `1` | no |
+
+配套指标（metrics-port）：`s3sync_watchdog_heap_alloc_bytes{site}` 轮末 live heap、`s3sync_watchdog_restarts_total{site}` 自愈触发计数。
 
 ---
 
@@ -159,6 +175,10 @@ Notes:
 - The scheduler captures the site config at load time. After `/reload`, the pull settings
   (credentials, filters, interval, offset) keep their old values — restart the service to change them.
 - A stale bisync lock expires after 2 hours, so a crash cannot wedge the schedule forever.
+- A round interrupted by its timeout can leave the bisync snapshot unusable; the next round then
+  fails immediately with `cannot find prior Path1 or Path2 listings`. The service detects that and
+  re-runs the round once with `--resync` to rebuild the baseline automatically (the round's
+  `last_error` says when it decided not to, e.g. the timeout already consumed the whole budget).
 
 ---
 
