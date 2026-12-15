@@ -25,6 +25,7 @@ google_analytics: ['G-1S751L8XGK', 'docs.s3sync-service.org']
 nav:
   - Home: index.md
   - Getting started:
+    - 使用文档（场景）: usage-guide.md
     - Running locally: running-locally.md
     - Running in docker: running-in-docker.md
     - Running on k8s: running-on-k8s.md

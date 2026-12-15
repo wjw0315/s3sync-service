@@ -27,6 +27,15 @@
    restic snapshots --tag <站点名>
    ```
 
+   忘记站点名时：先看备份桶里的映射资料 `s3sync-backup-meta/<站点名归一后>.json`
+   （每轮成功备份自动写入，含 `site_name`/`local_path`/`restic_repository`，不含密码与 AK/SK）：
+
+   ```bash
+   aws --endpoint-url https://<endpoint-host> s3 ls s3://<repo_bucket>/s3sync-backup-meta/
+   ```
+
+   或不带 `--tag` 执行 `restic snapshots`，从 `Paths`/`Tags` 列反查。
+
 3. 恢复到**临时目录**（绝不直接覆盖现役目录）：
 
    ```bash

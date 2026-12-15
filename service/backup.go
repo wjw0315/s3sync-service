@@ -23,12 +23,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsCfg "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // BackupConfig 配置 restic 快照备份通路（PRD: GitHub issue #9）。
@@ -240,6 +246,93 @@ func parseSnapshotID(out string) string {
 // runBackupCycle 单轮备份：仓库幂等探测/初始化 → backup（解析快照 ID）→
 // forget（按保留策略，全零跳过）。返回快照 ID。prune/check 到期补跑由
 // 调度器负责（同轮串行，避免与 backup 争抢资源）。
+// backupRepoMetadata 是写进备份桶的恢复映射资料：只含定位/恢复所需信息，
+// 绝不写仓库密码与 AK/SK（密码丢失才是仓库不可恢复的唯一前提）。
+type backupRepoMetadata struct {
+	SiteName         string   `json:"site_name"`
+	LocalPath        string   `json:"local_path"`
+	SyncMode         string   `json:"sync_mode"`
+	ResticRepository string   `json:"restic_repository"`
+	RepoEndpoint     string   `json:"repo_endpoint"`
+	RepoBucket       string   `json:"repo_bucket"`
+	RepoPrefix       string   `json:"repo_prefix"`
+	Exclusions       []string `json:"exclusions,omitempty"`
+	RestoreHint      string   `json:"restore_hint"`
+	UpdatedAt        string   `json:"updated_at"`
+}
+
+const backupMetaDir = "s3sync-backup-meta"
+
+// backupMetaKey 把站点名归一成桶内对象 key：放在桶根独立目录下，
+// 恢复者无需先知道站点名/前缀，列举该目录即可看到全部备份站点。
+func backupMetaKey(siteName string) string {
+	safe := strings.ReplaceAll(strings.ReplaceAll(siteName, "/", "_"), ":", "_")
+	return backupMetaDir + "/" + safe + ".json"
+}
+
+func (site *Site) backupMetadata() backupRepoMetadata {
+	return backupRepoMetadata{
+		SiteName:         site.Name,
+		LocalPath:        site.LocalPath,
+		SyncMode:         site.SyncMode,
+		ResticRepository: site.resticRepository(),
+		RepoEndpoint:     site.Backup.RepoEndpoint,
+		RepoBucket:       site.Backup.RepoBucket,
+		RepoPrefix:       site.Backup.RepoPrefix,
+		Exclusions:       append([]string(nil), site.Exclusions...),
+		RestoreHint:      "restic snapshots --tag <site_name> 选快照；restic restore <snapshot_id> --target <临时目录>；密码与 AK/SK 不随本文件保存，须离线另取",
+		UpdatedAt:        time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+// putBackupMetadata 是测试可替换的写对象入口（默认走对象存储 SDK）。
+var putBackupMetadata = func(ctx context.Context, site *Site, body []byte) error {
+	endpoint := site.Backup.RepoEndpoint
+	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+		endpoint = "https://" + endpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return err
+	}
+	region := site.BucketRegion
+	if region == "" {
+		region = "us-east-1"
+	}
+	cfg, err := awsCfg.LoadDefaultConfig(ctx, awsCfg.WithRegion(region))
+	if err != nil {
+		return err
+	}
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(u.String())
+		if site.AccessKey != "" && site.SecretAccessKey != "" {
+			o.Credentials = aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(site.AccessKey, site.SecretAccessKey, ""))
+		}
+		o.RetryMaxAttempts = site.S3OpsRetries
+	})
+	_, err = client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(site.Backup.RepoBucket),
+		Key:           aws.String(backupMetaKey(site.Name)),
+		Body:          bytes.NewReader(body),
+		ContentLength: aws.Int64(int64(len(body))),
+		ContentType:   aws.String("application/json"),
+	})
+	return err
+}
+
+// uploadBackupMetadata 在快照成功后写恢复映射资料；失败只告警不判备份失败
+// （快照已落地，下轮重试）。
+func (site *Site) uploadBackupMetadata(ctx context.Context) {
+	body, err := json.MarshalIndent(site.backupMetadata(), "", "  ")
+	if err != nil {
+		logger.Warningf("site %s: 序列化备份映射资料失败: %v", site.Name, err)
+		return
+	}
+	if err := putBackupMetadata(ctx, site, body); err != nil {
+		logger.Warningf("site %s: 写备份映射资料失败（快照不受影响，下轮重试）: %v", site.Name, err)
+	}
+}
+
 func (site *Site) runBackupCycle(ctx context.Context) (string, error) {
 	// 仓库幂等：snapshots 探测失败（仓库不存在/锁不可读）→ init
 	if _, err := site.runRestic(ctx, site.backupArgs("snapshots")); err != nil {
@@ -255,6 +348,7 @@ func (site *Site) runBackupCycle(ctx context.Context) (string, error) {
 		return "", err
 	}
 	sid := parseSnapshotID(out)
+	site.uploadBackupMetadata(ctx)
 
 	// forget 失败不判整轮失败：快照已落地，保留策略下轮重试即可
 	if argv := site.backupArgs("forget"); argv != nil {

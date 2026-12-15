@@ -9,6 +9,7 @@ grep -rl '<关键词>' docs/bugfix/detail/
 
 | 日期 | 症状标签 | 现象（一句话） | 根因（关键词） | 状态 | 最后更新 | 详情 |
 |------|---------|--------------|--------------|------|---------|------|
+| 2026-12-15 | `备份` `恢复` `站点名` `映射资料` | 恢复时快照只带 `--tag <站点名>`，时间久了忘记站点名/原目录就无法反查恢复入口 | 备份桶没有落盘「站点名 ↔ local_path ↔ 仓库地址」映射资料，恢复只能依赖人工记忆配置 | 已修复（备份成功后写 `s3sync-backup-meta/<站点归一>.json`，不含密码/AK/SK；`CGO_ENABLED=0 go test ./service` 90 通过） | 2026-12-15 | — |
 | 2026-12-14 | `bisync` `wedged` `ctx超时` `listings` | 一轮 bisync 被 ctx 超时打断后，后续每轮 1s 内 abort（cannot find prior Path1 or Path2 listings），同步永久停摆 | 超时轮未留下完整 prior listings，且服务无自动 resync 兜底；轮预算 = interval−1m（下限 5m）对 95k 对象偏紧（16:42 轮 6m42s 超时） | 待验证（issue #17：检出基线缺失即自动 resync 兜底 + 超时轮 last_error 说人话，PR #19） | 2026-12-14 | [detail/…](detail/2026-12-14-bisync-timeout-wedge.md) |
 | 2026-12-14 | `bisync` `内存泄漏` `rclone` `GlobalStats` | 本机 s3sync 常驻进程内存涨到 4.71G（GC 后 live heap 776MB/6.8M 对象，≈8MB/轮线性涨） | rclone bisync march 阶段每个 listing 对象建 checking Transfer 滞留进程级 GlobalStats().startedTransfers；fastCopy 设 SetMaxCompletedTransfers(-1) 使 PruneTransfers 永久失效且轮末不复位（库模式长驻进程才踩中） | 已修复（PR #15 合并 master 994af13；验收：轮末强制 GC 后 live heap 50.0→50.2MB 持平，修复前 ≈8MB/轮） | 2026-12-14 | [detail/…](detail/2026-12-14-bisync-globalstats-transfer-leak.md) |
 | 2026-12-14 | `Git` `commit-only` `untracked` | `git commit --only -- <新文件>` 报 `pathspec 'xxx' did not match any file(s) known to git`，新文件进不了精确提交 | `--only` 的 pathspec 只匹配已跟踪文件；untracked 文件须先 `git add` 进 index 才能被 `--only` 引用，add 后重跑即成 | 已修复（ee59602 落地实证） | 2026-12-14 | — |

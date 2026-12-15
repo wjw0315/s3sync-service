@@ -233,3 +233,7 @@ Notes:
   successful backup cycle.
 - Changing any `backup` value requires a service restart: like the pull path, the scheduler
   captures the site struct at startup and `/reload` does not restart it.
+- After each successful backup cycle the service writes a restore mapping object to the repo
+  bucket at `s3sync-backup-meta/<site>.json` (`site_name`, `local_path`, `restic_repository`,
+  etc.; never the password or AK/SK), so a restore does not depend on remembering the site
+  name. `/` and `:` in the site name are replaced with `_` in the key.
