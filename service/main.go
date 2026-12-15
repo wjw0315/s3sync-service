@@ -81,6 +81,16 @@ var (
 		},
 		[]string{"local_path", "bucket", "bucket_path", "site", "scope"},
 	)
+
+	lastBackupSuccessMetric = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "s3sync",
+			Subsystem: "backup",
+			Name:      "last_success_timestamp",
+			Help:      "Unix timestamp of the last successful backup cycle",
+		},
+		[]string{"local_path", "site"},
+	)
 )
 
 // UploadCFG - structure for the upload queue
@@ -302,6 +312,31 @@ func checksumWorker(config *Config, checksumCh <-chan ChecksumCFG,
 	}
 }
 
+// siteCapabilities 是站点能力选择（sync_mode × backup）的启动矩阵归一结果
+// （issue #9 PRD 决策 3）。syncSites 按此分支，纯函数可表驱动测试。
+type siteCapabilities struct {
+	watch       bool // 正向实时上传 watcher
+	initialWalk bool // 启动全量对账 walk（与 watcher 同属正向通路）
+	pull        bool // 反向 bisync 调和调度
+	backup      bool // restic 备份（执行器由切片③提供，本结构先占位）
+}
+
+// effectiveCapabilities 计算站点该起哪些通路。必须在 site.setDefaults 归一
+// （sync_mode 推导 + Pull.Enabled 归一）之后调用，否则推导未发生。
+func effectiveCapabilities(site Site) siteCapabilities {
+	caps := siteCapabilities{backup: site.Backup.Enabled}
+	switch site.SyncMode {
+	case "bisync":
+		caps.watch = true
+		caps.initialWalk = true
+		caps.pull = true
+	case "push":
+		caps.watch = true
+		caps.initialWalk = true
+	}
+	return caps
+}
+
 func syncSites(config *Config, uploadCh chan<- UploadCFG,
 	checksumCh chan<- ChecksumCFG, siteStopperChan <-chan bool,
 ) {
@@ -311,25 +346,45 @@ func syncSites(config *Config, uploadCh chan<- UploadCFG,
 			site.setDefaults(config)
 			// 根级 memory_watchdog 显式传导（进程级护栏，site 级 yaml 不接受）
 			site.MemoryWatchdog = config.MemoryWatchdog
+			caps := effectiveCapabilities(site)
 			wg.Add(1)
 			// Initi S3 session
-			site.getS3Session()
+			if caps.watch || caps.pull {
+				site.getS3Session()
+			}
 			// Watch directory for realtime sync
-			go watch(&site, uploadCh, siteStopperChan)
+			if caps.watch {
+				go watch(&site, uploadCh, siteStopperChan)
+			} else {
+				// sync_mode=none 时无 watcher 消费 siteStopperChan，
+				// 起收尾 goroutine 免得 stopWorkers 发停止信号时永久阻塞关机
+				go func() {
+					<-siteStopperChan
+					wg.Done()
+				}()
+			}
 			// 反向调和通路（bisync）：同进程错峰调度（ADR-0001~0005）
-			if site.Pull.Enabled {
+			if caps.pull {
 				site.startPullScheduler(context.Background())
 			}
+			// restic 备份通路：独立仓库/调度/状态（issue #9 切片③）
+			if caps.backup {
+				site.startBackupScheduler(context.Background())
+			}
 			// Fetch S3 objects
-			awsItems, err := site.getAwsS3ItemMap()
-			if err != nil {
-				logger.Errorln(err)
-				wg.Done()
-				osExit(4)
+			if caps.initialWalk {
+				awsItems, err := site.getAwsS3ItemMap()
+				if err != nil {
+					logger.Errorln(err)
+					wg.Done()
+					osExit(4)
+				} else {
+					// Compare S3 objects with local
+					FilePathWalkDir(&site, awsItems, uploadCh, checksumCh)
+					logger.Infof("finished initial sync for site %s", site.Name)
+				}
 			} else {
-				// Compare S3 objects with local
-				FilePathWalkDir(&site, awsItems, uploadCh, checksumCh)
-				logger.Infof("finished initial sync for site %s", site.Name)
+				logger.Infof("site %s: sync_mode=%s，跳过同步通路", site.Name, site.SyncMode)
 			}
 		}(site)
 	}

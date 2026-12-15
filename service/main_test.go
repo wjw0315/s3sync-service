@@ -23,7 +23,101 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 )
+
+// 启动矩阵表驱动（issue #9 PRD 决策 3）：sync_mode × backup → 四通路布尔。
+// 纯函数测试，零 goroutine 参与。
+func TestEffectiveCapabilities(t *testing.T) {
+	tests := []struct {
+		name       string
+		cfgData    string
+		wantWatch  bool
+		wantWalk   bool
+		wantPull   bool
+		wantBackup bool
+	}{
+		{"push", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+`, true, true, false, false},
+		{"push+backup 叠加", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+  backup:
+    enabled: true
+    repo_bucket: repo-bucket
+    repo_endpoint: https://oss.example.com
+    password: pw
+`, true, true, false, true},
+		{"bisync（pull.enabled 推导）", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+  pull:
+    enabled: true
+`, true, true, true, false},
+		{"none", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+  sync_mode: none
+`, false, false, false, false},
+		{"none+backup 纯备份站点", `
+sites:
+- local_path: /some/local/path
+  bucket: test-s3sync-service
+  sync_mode: none
+  backup:
+    enabled: true
+    repo_bucket: repo-bucket
+    repo_endpoint: https://oss.example.com
+    password: pw
+`, false, false, false, true},
+	}
+	for _, tt := range tests {
+		config := readConfigString(tt.cfgData)
+		site := &config.Sites[0]
+		site.setDefaults(config)
+		caps := effectiveCapabilities(*site)
+		if caps.watch != tt.wantWatch || caps.initialWalk != tt.wantWalk ||
+			caps.pull != tt.wantPull || caps.backup != tt.wantBackup {
+			t.Errorf("%s: got %+v, want watch=%v walk=%v pull=%v backup=%v",
+				tt.name, caps, tt.wantWatch, tt.wantWalk, tt.wantPull, tt.wantBackup)
+		}
+	}
+}
+
+// none 站点没有 watcher 消费 siteStopperChan，syncSites 必须起收尾
+// goroutine 顶替，否则 stopWorkers 发停止信号时 SIGTERM 关机挂死。
+func TestSyncSitesNoneModeShutdown(t *testing.T) {
+	config := readConfigString(`
+sites:
+- name: none-site
+  local_path: /some/local/path
+  bucket: test-s3sync-service
+  sync_mode: none
+`)
+	siteStopperChan := make(chan bool)
+	// none 模式不触网：S3 session / initial walk / pull 调度全部跳过，
+	// nil channel 不会被发送
+	syncSites(config, nil, nil, siteStopperChan)
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	siteStopperChan <- true
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("none 站点未消费停止信号，shutdown 挂死")
+	}
+}
 
 func TestIsInK8s(t *testing.T) {
 	var (

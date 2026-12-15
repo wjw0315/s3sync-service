@@ -40,6 +40,7 @@ type InfoResponse struct {
 	CHECKSUMWORKERS int
 	LOGLEVEL        string
 	PULL            map[string]PullStatusSnapshot
+	BACKUP          map[string]BackupStatusSnapshot
 }
 
 // ReloadResponse defines info response data
@@ -154,6 +155,17 @@ func infoHandler(res http.ResponseWriter, req *http.Request) {
 		pulls = nil
 	}
 
+	// restic 备份通路状态（issue #9 切片④）
+	backups := make(map[string]BackupStatusSnapshot)
+	for _, site := range config.Sites {
+		if site.Backup.Enabled {
+			backups[site.Name] = GetBackupStatus(site.Name).snapshot()
+		}
+	}
+	if len(backups) == 0 {
+		backups = nil
+	}
+
 	info := InfoResponse{
 		version,
 		startupTime,
@@ -163,6 +175,7 @@ func infoHandler(res http.ResponseWriter, req *http.Request) {
 		config.ChecksumWorkers,
 		config.LogLevel,
 		pulls,
+		backups,
 	}
 
 	js, err = json.Marshal(info)

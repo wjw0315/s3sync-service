@@ -67,6 +67,7 @@ test:
 test-norace:
 	GOFLAGS="-json" go test -timeout 5m ./... -coverprofile cover.out
 
-# 真桶 E2E 探针：无 S3SYNC_E2E_* 凭据环境变量时自动 SKIP
+# 真桶 E2E 探针：无 S3SYNC_E2E_* 凭据环境变量时自动 SKIP（同步通路 + restic 备份通路）
 e2e:
 	./scripts/e2e-oss.sh
+	./scripts/e2e-restic.sh

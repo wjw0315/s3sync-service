@@ -19,6 +19,7 @@
 package service
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,7 +103,9 @@ func (cfg *Config) DeepCopy() *Config {
 			RetireDeleted:   site.RetireDeleted,
 			WatchInterval:   site.WatchInterval,
 			S3OpsRetries:    site.S3OpsRetries,
+			SyncMode:        site.SyncMode,
 			Pull:            site.Pull,
+			Backup:          site.Backup,
 			// watchdog 运行态不复制：reload 后观察历史重新开始
 			MemoryWatchdog: site.MemoryWatchdog,
 			client:         site.client,
@@ -183,6 +186,52 @@ func (site *Site) setDefaults(cfg *Config) {
 			safeName := strings.ReplaceAll(strings.ReplaceAll(site.Name, "/", "_"), ":", "_")
 			site.Pull.Workdir = filepath.Join(home, ".local", "state", "s3sync-service", "bisync", safeName)
 		}
+	}
+	// 备份通路默认值与必填校验（issue #9）：enabled 才归一，缺必填项 fail fast，
+	// 不等首轮备份才失败
+	if site.Backup.Enabled {
+		if site.Backup.Interval <= 0 {
+			site.Backup.Interval = 24 * time.Hour
+		}
+		if site.Backup.PruneInterval <= 0 {
+			site.Backup.PruneInterval = 168 * time.Hour
+		}
+		if site.Backup.CheckInterval <= 0 {
+			site.Backup.CheckInterval = 168 * time.Hour
+		}
+		if site.Backup.ResticPath == "" {
+			site.Backup.ResticPath = "restic"
+		}
+		if site.Backup.RepoBucket == "" || site.Backup.RepoEndpoint == "" || site.Backup.Password == "" {
+			configProcessError(fmt.Errorf("site %s: backup.enabled 要求 repo_bucket/repo_endpoint/password 全部配置", site.Name))
+		}
+		if site.LocalPath == "" || !filepath.IsAbs(site.LocalPath) {
+			configProcessError(fmt.Errorf("site %s: backup.enabled 要求 local_path 为绝对路径（当前 %q）", site.Name, site.LocalPath))
+		}
+	}
+	// 站点能力选择（issue #9）：sync_mode 未配置按 pull.enabled 推导（true→bisync、
+	// false→push），老配置零迁移；显式 sync_mode 优先，与 pull.enabled 冲突时以显式
+	// 字段为准并告警，归一结果写回 Pull.Enabled 供现有调度逻辑直接消费
+	switch site.SyncMode {
+	case "", "push", "bisync", "none":
+	default:
+		configProcessError(fmt.Errorf("site %s: sync_mode %q 无效，合法值 none|push|bisync", site.Name, site.SyncMode))
+	}
+	if site.SyncMode == "" {
+		if site.Pull.Enabled {
+			site.SyncMode = "bisync"
+		} else {
+			site.SyncMode = "push"
+		}
+	} else if site.SyncMode == "bisync" && !site.Pull.Enabled {
+		logger.Warningf("site %s: sync_mode=bisync 与 pull.enabled=false 冲突，以显式 sync_mode 为准", site.Name)
+		site.Pull.Enabled = true
+	} else if site.SyncMode != "bisync" && site.Pull.Enabled {
+		logger.Warningf("site %s: sync_mode=%s 与 pull.enabled=true 冲突，以显式 sync_mode 为准", site.Name, site.SyncMode)
+		site.Pull.Enabled = false
+	}
+	if site.SyncMode == "none" && !site.Backup.Enabled {
+		logger.Warningf("site %s: sync_mode=none 且未开启备份，站点无任何能力", site.Name)
 	}
 }
 
