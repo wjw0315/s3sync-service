@@ -183,6 +183,37 @@ func TestConfigureRcloneRemote(t *testing.T) {
 	}
 }
 
+// 回归（OWN-4）：UseListR 必须恒开——march 逐目录 LIST 是账单 60-70 倍的
+// 主因（双 Mac ≈283 万 GetBucket/天），缺这行即复发。没有此修复本测试红。
+func TestApplyBisyncCtxOverrides(t *testing.T) {
+	no := false
+	build := func(usmt *bool) *Site {
+		return &Site{Pull: PullConfig{DryRun: true, MaxDeletePct: 40, UseServerModTime: usmt}}
+	}
+	for _, tt := range []struct {
+		name string
+		site *Site
+	}{
+		{"默认 UseServerModTime=true（nil 兜底）", build(nil)},
+		{"显式保守档", build(&no)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ci := fs.AddConfig(t.Context())
+			applyBisyncCtxOverrides(ci, tt.site)
+			if !ci.UseListR {
+				t.Error("ci.UseListR = false, want true（关闭即目录级 LIST 风暴，OWN-4）")
+			}
+			if !ci.DryRun || ci.MaxDelete != 40 {
+				t.Errorf("DryRun=%v MaxDelete=%d, want true/40", ci.DryRun, ci.MaxDelete)
+			}
+			wantUSMT := tt.site.Pull.UseServerModTime == nil || *tt.site.Pull.UseServerModTime
+			if ci.UseServerModTime != wantUSMT {
+				t.Errorf("UseServerModTime=%v, want %v", ci.UseServerModTime, wantUSMT)
+			}
+		})
+	}
+}
+
 func TestWriteFilterFile(t *testing.T) {
 	site := &Site{
 		Name:       "s",
