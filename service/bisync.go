@@ -189,6 +189,13 @@ func (site *Site) configureRcloneRemote() string {
 	set("ACCESS_KEY_ID", site.AccessKey)
 	set("SECRET_ACCESS_KEY", site.SecretAccessKey)
 	set("STORAGE_CLASS", site.StorageClass)
+	// ETag 门对齐（OWN-4）：rclone s3 默认 UploadCutoff=200Mi，≤200MB 走单次
+	// PUT，远端 ETag 无 "-N" 后缀；watcher 侧 CompareChecksum（local.go）按
+	// 16MB 阈值算分片 ETag，对 16~200MB 文件恒失配 → 大文件（.git packfile）
+	// 反复重传、对端重复下载。两个值必须与 local.go 的
+	// uploadMultipartThreshold/uploadPartSizeBytes 成对，任一侧单独改动即失配。
+	set("UPLOAD_CUTOFF", "16Mi")
+	set("CHUNK_SIZE", "5Mi")
 
 	root := site.Bucket
 	if site.BucketPath != "" {
@@ -251,6 +258,37 @@ func isDefaultInclusions(inclusions []string) bool {
 	return len(inclusions) == 0 || (len(inclusions) == 1 && inclusions[0] == ".*")
 }
 
+// applyBisyncCtxOverrides 把站点策略写进 rclone ctx 配置（纯赋值，便于单测）。
+// bisync.applyContext 与 march 在运行期从 ctx 读取这些字段。
+func applyBisyncCtxOverrides(ci *fs.ConfigInfo, site *Site) {
+	ci.DryRun = site.Pull.DryRun
+	ci.MaxDelete = int64(site.Pull.MaxDeletePct)
+
+	// UseListR（--fast-list 的库模式等价，OWN-4 费用主因修复）：march 默认
+	// 逐目录 LIST（delimiter 游走，vault 目录树实测 ≈4900 次/轮），OSS 端
+	// GetBucket 读请求与 listing 响应体外网流出双向计费——双 Mac 5 分钟一轮
+	// 实测 ≈283 万 GetBucket/天 + ≈16GB/天 listing 流出，是账单 60-70 倍的
+	// 主因。ListR 走递归分页（95k 对象 ≈96 次/轮），请求数降 ~50 倍。
+	ci.UseListR = true
+
+	// UseServerModTime 默认激进档（setDefaults 归一，2026-12-12 owner 拍板
+	// 反转 ADR-0005 保守结论）：信 listing 的 LastModified 当 mtime，省掉每
+	// 对象 1 次 HEAD。代价：LastModified 是上传时刻非真实 mtime，本服务上传
+	// 的对象（带 mtime 元数据，见 s3.go mtimeMetadata）可能「上传时刻 > 本地
+	// 真实修改时刻」误判（输家留 .conflictN 副本兜底）——需规避此类误判的
+	// 站点显式 false 退保守档，按真实 mtime 裁决；异构上传（手机/owncloud
+	// 不写元数据）两档都回落 LastModified，保守档对其无精度增益
+	// （审查修正 2026-12-12，rclone v1.76.1 源码验证）。
+	// 档位切换使 .lst 快照 mtime 语义失配，切换后首轮须 resync 重建基线。
+	// nil 守卫：setDefaults 归一后生产路径恒非 nil，此处兜底绕过 setDefaults 的
+	// 未来调用方（测试/新端点直接构造 Site），防无 recover 的调度 goroutine panic 整个进程
+	usmt := true
+	if site.Pull.UseServerModTime != nil {
+		usmt = *site.Pull.UseServerModTime
+	}
+	ci.UseServerModTime = usmt
+}
+
 // runBisync 跑一轮双向调和。fs1=本地 vault，fs2=OSS。
 // 冲突 newer 胜 + 输家留 .conflictN 副本（ADR-0004）；
 // 删除传播受 max_delete_pct 百分比护栏（ADR-0003）；
@@ -268,25 +306,7 @@ func (site *Site) runBisync(parent context.Context) error {
 
 	// MaxDelete/DryRun 经 fs ctx 配置传入（bisync.applyContext 从 ctx 读取并覆盖 Options 字段）
 	ctx, ci := fs.AddConfig(parent)
-	ci.DryRun = site.Pull.DryRun
-	ci.MaxDelete = int64(site.Pull.MaxDeletePct)
-	// UseServerModTime 默认激进档（setDefaults 归一，2026-12-12 owner 拍板
-	// 反转 ADR-0005 保守结论）：信 listing 的 LastModified 当 mtime，省掉每
-	// 对象 1 次 HEAD（≈16 万次/轮 → 163 次 LIST/轮，成本降 ~100 倍）。
-	// 代价：LastModified 是上传时刻非真实 mtime，本服务上传的对象（带
-	// mtime 元数据，见 s3.go mtimeMetadata）可能「上传时刻 > 本地真实修改
-	// 时刻」误判（输家留 .conflictN 副本兜底）——需规避此类误判的站点
-	// 显式 false 退保守档，按真实 mtime 裁决；异构上传（手机/owncloud
-	// 不写元数据）两档都回落 LastModified，保守档对其无精度增益
-	// （审查修正 2026-12-12，rclone v1.76.1 源码验证）。
-	// 档位切换使 .lst 快照 mtime 语义失配，切换后首轮须 resync 重建基线。
-	// nil 守卫：setDefaults 归一后生产路径恒非 nil，此处兜底绕过 setDefaults 的
-	// 未来调用方（测试/新端点直接构造 Site），防无 recover 的调度 goroutine panic 整个进程
-	usmt := true
-	if site.Pull.UseServerModTime != nil {
-		usmt = *site.Pull.UseServerModTime
-	}
-	ci.UseServerModTime = usmt
+	applyBisyncCtxOverrides(ci, site)
 
 	fsLocal, err := fs.NewFs(ctx, site.LocalPath)
 	if err != nil {

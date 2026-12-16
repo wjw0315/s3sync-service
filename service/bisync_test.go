@@ -144,7 +144,7 @@ func TestConfigureRcloneRemote(t *testing.T) {
 	}
 	name := site.rcloneRemoteName()
 	prefix := "RCLONE_CONFIG_" + strings.ToUpper(name) + "_"
-	keys := []string{"TYPE", "PROVIDER", "ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "STORAGE_CLASS"}
+	keys := []string{"TYPE", "PROVIDER", "ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "STORAGE_CLASS", "UPLOAD_CUTOFF", "CHUNK_SIZE"}
 	t.Cleanup(func() {
 		for _, k := range keys {
 			_ = os.Unsetenv(prefix + k)
@@ -171,6 +171,9 @@ func TestConfigureRcloneRemote(t *testing.T) {
 		"ACCESS_KEY_ID":     site.AccessKey,
 		"SECRET_ACCESS_KEY": site.SecretAccessKey,
 		"STORAGE_CLASS":     "Standard",
+		// ETag 门对齐（OWN-4）：缺失即 16~200MB 大文件双上传路径 ETag 恒失配
+		"UPLOAD_CUTOFF": "16Mi",
+		"CHUNK_SIZE":    "5Mi",
 	} {
 		if v := os.Getenv(prefix + k); v != w {
 			t.Errorf("%s = %q, want %q", prefix+k, v, w)
@@ -180,6 +183,37 @@ func TestConfigureRcloneRemote(t *testing.T) {
 	// 不同站点（即使清洗后同名）必须得到不同的 remote 名，避免凭证互串
 	if other := (&Site{Name: "pro:mac"}).rcloneRemoteName(); other == name {
 		t.Errorf("不同站点的 remote 名冲突: %q", name)
+	}
+}
+
+// 回归（OWN-4）：UseListR 必须恒开——march 逐目录 LIST 是账单 60-70 倍的
+// 主因（双 Mac ≈283 万 GetBucket/天），缺这行即复发。没有此修复本测试红。
+func TestApplyBisyncCtxOverrides(t *testing.T) {
+	no := false
+	build := func(usmt *bool) *Site {
+		return &Site{Pull: PullConfig{DryRun: true, MaxDeletePct: 40, UseServerModTime: usmt}}
+	}
+	for _, tt := range []struct {
+		name string
+		site *Site
+	}{
+		{"默认 UseServerModTime=true（nil 兜底）", build(nil)},
+		{"显式保守档", build(&no)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ci := fs.AddConfig(t.Context())
+			applyBisyncCtxOverrides(ci, tt.site)
+			if !ci.UseListR {
+				t.Error("ci.UseListR = false, want true（关闭即目录级 LIST 风暴，OWN-4）")
+			}
+			if !ci.DryRun || ci.MaxDelete != 40 {
+				t.Errorf("DryRun=%v MaxDelete=%d, want true/40", ci.DryRun, ci.MaxDelete)
+			}
+			wantUSMT := tt.site.Pull.UseServerModTime == nil || *tt.site.Pull.UseServerModTime
+			if ci.UseServerModTime != wantUSMT {
+				t.Errorf("UseServerModTime=%v, want %v", ci.UseServerModTime, wantUSMT)
+			}
+		})
 	}
 }
 
