@@ -189,6 +189,13 @@ func (site *Site) configureRcloneRemote() string {
 	set("ACCESS_KEY_ID", site.AccessKey)
 	set("SECRET_ACCESS_KEY", site.SecretAccessKey)
 	set("STORAGE_CLASS", site.StorageClass)
+	// ETag 门对齐（OWN-4）：rclone s3 默认 UploadCutoff=200Mi，≤200MB 走单次
+	// PUT，远端 ETag 无 "-N" 后缀；watcher 侧 CompareChecksum（local.go）按
+	// 16MB 阈值算分片 ETag，对 16~200MB 文件恒失配 → 大文件（.git packfile）
+	// 反复重传、对端重复下载。两个值必须与 local.go 的
+	// uploadMultipartThreshold/uploadPartSizeBytes 成对，任一侧单独改动即失配。
+	set("UPLOAD_CUTOFF", "16Mi")
+	set("CHUNK_SIZE", "5Mi")
 
 	root := site.Bucket
 	if site.BucketPath != "" {

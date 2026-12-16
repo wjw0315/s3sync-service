@@ -144,7 +144,7 @@ func TestConfigureRcloneRemote(t *testing.T) {
 	}
 	name := site.rcloneRemoteName()
 	prefix := "RCLONE_CONFIG_" + strings.ToUpper(name) + "_"
-	keys := []string{"TYPE", "PROVIDER", "ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "STORAGE_CLASS"}
+	keys := []string{"TYPE", "PROVIDER", "ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "STORAGE_CLASS", "UPLOAD_CUTOFF", "CHUNK_SIZE"}
 	t.Cleanup(func() {
 		for _, k := range keys {
 			_ = os.Unsetenv(prefix + k)
@@ -171,6 +171,9 @@ func TestConfigureRcloneRemote(t *testing.T) {
 		"ACCESS_KEY_ID":     site.AccessKey,
 		"SECRET_ACCESS_KEY": site.SecretAccessKey,
 		"STORAGE_CLASS":     "Standard",
+		// ETag 门对齐（OWN-4）：缺失即 16~200MB 大文件双上传路径 ETag 恒失配
+		"UPLOAD_CUTOFF": "16Mi",
+		"CHUNK_SIZE":    "5Mi",
 	} {
 		if v := os.Getenv(prefix + k); v != w {
 			t.Errorf("%s = %q, want %q", prefix+k, v, w)
