@@ -158,6 +158,7 @@ func httpServer(httpPort int, reloaderChan chan<- bool) {
 	mux.HandleFunc("/healthz", handlerWrapper(infoHandler))
 	mux.HandleFunc("/info", handlerWrapper(infoHandler))
 	mux.HandleFunc("/reload", handlerWrapper(reloadHandler.handler))
+	mux.HandleFunc("GET /{$}", handlerWrapper(consoleHandler))
 	mux.HandleFunc("GET /api/sites", handlerWrapper(sitesHandler))
 	mux.HandleFunc("POST /api/sites/{name}/push", handlerWrapper(manualPushHandler))
 	mux.HandleFunc("POST /api/sites/{name}/pull", handlerWrapper(manualPullHandler))

@@ -1,0 +1,822 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>s3sync 控制台 · 交互画板</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  :root {
+    color-scheme: light dark;
+    /* 评审层 token（画板/索引/旁注，保持安静，让产品画布发声） */
+    --rv-bg: #eef1f4; --rv-surface: #ffffff; --rv-ink: #2a3542; --rv-muted: #5d6e80;
+    --rv-line: #d8e0e8; --rv-focus: #3557c9; --rv-note-bg: #f4f7fb; --rv-note-line: #b9cbe2;
+    /* 产品画布 token */
+    --bg: #f2f4f7; --surface: #ffffff; --ink: #182430; --muted: #5d6e80;
+    --hairline: #d8e0e8; --push: #0b8a6e; --bisync: #5a5fcf; --backup: #b06018;
+    --error: #be3a2b; --focus: #3557c9; --scrim: rgba(24, 36, 48, .38);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --rv-bg: #141a21; --rv-surface: #1c242e; --rv-ink: #dfe8f2; --rv-muted: #8fa3b8;
+      --rv-line: #2c3a4a; --rv-focus: #7c9ee8; --rv-note-bg: #212c38; --rv-note-line: #3e5570;
+      --bg: #0f151c; --surface: #182231; --ink: #dfe8f2; --muted: #8fa3b8;
+      --hairline: #2c3a4a; --push: #2fb393; --bisync: #8a8fe8; --backup: #e09a4a;
+      --error: #e46755; --focus: #7c9ee8; --scrim: rgba(5, 10, 16, .55);
+    }
+  }
+  body {
+    margin: 0; background: var(--rv-bg); color: var(--rv-ink);
+    font: 15px/1.6 system-ui, -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  }
+  main { max-width: 1280px; margin: 0 auto; padding: clamp(16px, 4vw, 48px); }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: clamp(24px, 4.6vw, 36px); font-weight: 650; letter-spacing: -.02em; }
+  h2 { font-size: 1.15rem; font-weight: 650; }
+  button, select { font: inherit; }
+  button, summary, select { cursor: pointer; }
+  button { border: 1px solid var(--rv-line); border-radius: 8px; background: var(--rv-surface); color: inherit; padding: 6px 12px; }
+  :focus-visible { outline: 2px solid var(--rv-focus); outline-offset: 3px; }
+  .muted { color: var(--rv-muted); margin-block: 6px 16px; }
+  .tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 12px; }
+  .index { margin-block: 14px 6px; }
+  .section { border-block-start: 1px solid var(--rv-line); margin-block-start: 26px; padding-block-start: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 18px; margin-block-start: 12px; }
+  .tile { min-width: 0; border: 1px solid var(--rv-line); border-radius: 12px; padding: 12px; background: var(--rv-surface); }
+  .tile-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: space-between; margin-block-end: 10px; }
+  .tile-heading h3 { font-size: .9rem; font-weight: 550; }
+  .tile-heading button { font-size: .84rem; }
+  #live-device { max-width: 920px; }
+  #note { position: fixed; z-index: 20; width: min(340px, calc(100vw - 16px));
+    overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--rv-note-line); border-radius: 10px;
+    background: var(--rv-note-bg); padding: 12px 14px; font-size: .875rem; }
+  .note-title { font-size: .9375rem; }
+  .note-rules { margin: 7px 0 0; padding-inline-start: 1.25em; }
+  .note-rules li + li { margin-block-start: 4px; }
+  #note.inline-note { position: static; width: auto; max-height: 150px; margin-block-start: 8px; }
+  #touch-notes { display: none; }
+  @media (any-pointer: coarse), (hover: none) { #touch-notes { display: inline-block; } }
+  .annotated { outline: 2px solid #aa670a; outline-offset: 2px; }
+
+  /* ── 产品画布（评审层样式到此为止，以下全部属于产品） ── */
+  .device {
+    position: relative; background: var(--bg); color: var(--ink);
+    border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden;
+    max-height: min(640px, 78vh); min-height: min(320px, 60vh);
+    display: grid; grid-template-columns: clamp(112px, 24%, 152px) minmax(0, 1fr);
+    container-type: inline-size;
+    font-variant-numeric: tabular-nums;
+  }
+  .shell-nav {
+    display: flex; flex-direction: column; gap: 3px;
+    background: var(--surface); border-inline-end: 1px solid var(--hairline);
+    padding: 12px 9px;
+  }
+  .nav-brand { display: flex; align-items: center; gap: 7px; padding: 2px 8px 12px; font-size: .9rem; font-weight: 650; letter-spacing: -.01em; }
+  .brand-mark { inline-size: 10px; block-size: 10px; border-radius: 3px; background: var(--push); flex: none; }
+  .nav-item { display: flex; align-items: center; gap: 6px; font-size: .82rem; padding: 6px 9px; border-radius: 7px; color: var(--muted); white-space: nowrap; }
+  .nav-item.active {
+    background: color-mix(in srgb, var(--focus) 11%, var(--surface));
+    color: var(--ink); font-weight: 550; box-shadow: inset 2px 0 0 var(--focus);
+  }
+  .nav-item .soon { margin-inline-start: auto; font-size: .64rem; color: var(--muted); border: 1px solid var(--hairline); border-radius: 999px; padding: 0 6px; }
+  .nav-foot { margin-block-start: auto; padding: 10px 8px 0; font-size: .7rem; color: var(--muted); }
+  @container (max-width: 460px) {
+    .nav-item .soon { display: none; }
+    .shell-nav { padding: 10px 6px; }
+    .nav-item { padding: 5px 7px; font-size: .78rem; }
+  }
+  .shell-main { display: flex; flex-direction: column; min-width: 0; }
+  .app-head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 11px 18px; background: var(--surface); border-block-end: 1px solid var(--hairline);
+  }
+  .app-head h3 { font-size: 1rem; font-weight: 650; letter-spacing: -.01em; margin-inline-end: auto; }
+  .svc-dot { inline-size: 8px; block-size: 8px; border-radius: 999px; background: var(--push); }
+  .svc-label { font-size: .84rem; color: var(--muted); }
+  .pause-chip { font-size: .78rem; color: var(--backup); border: 1px solid var(--hairline); border-radius: 999px; padding: 1px 9px; }
+  .app-body { padding: 14px 18px 18px; display: grid; gap: 12px; align-content: start; overflow: auto; }
+  .auto-hint { margin: 0; font-size: .8rem; color: var(--muted); text-align: end; }
+  .empty-block { display: grid; justify-items: center; gap: 10px; padding-block: 26px; }
+  .banner {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    border: 1px solid var(--error); border-radius: 10px; padding: 9px 12px; font-size: .88rem;
+  }
+  .banner .banner-dot { inline-size: 8px; block-size: 8px; border-radius: 999px; background: var(--error); }
+  .banner button { margin-inline-start: auto; border-radius: 7px; }
+  .banner .banner-sub { color: var(--muted); }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px;
+    padding: 13px 15px 13px; display: grid; gap: 11px;
+  }
+  .card.is-busy { border-inline-start: 3px solid var(--bisync); }
+  .card-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .card-head .site-name { font-size: 1.06rem; font-weight: 650; letter-spacing: -.01em; margin-inline-end: auto; }
+  .badge { font-size: .75rem; font-weight: 550; border-radius: 999px; padding: 2px 10px; border: 1px solid currentColor; }
+  .badge.mode-bisync { color: var(--bisync); }
+  .badge.mode-push { color: var(--push); }
+  .badge.mode-backup { color: var(--backup); }
+
+  .circuit { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 12px; align-items: center; }
+  .node {
+    writing-mode: vertical-rl; text-orientation: upright; font-size: .74rem; font-weight: 550;
+    color: var(--muted); border: 1px solid var(--hairline); border-radius: 8px; padding: 7px 4px;
+    background: var(--bg);
+  }
+  .path-row { display: grid; grid-template-columns: 52px 1fr auto; align-items: center; gap: 8px; }
+  .path-name { font-size: .8rem; font-weight: 550; }
+  .path-track { position: relative; block-size: 2px; background: var(--hairline); border-radius: 2px; }
+  .path-track::after {
+    content: ""; position: absolute; inset-block-start: -2.5px; inline-size: 7px; block-size: 7px;
+    border-radius: 999px; background: var(--path-color, var(--muted)); inset-inline-start: var(--flow-at, 0%);
+  }
+  .path-row[data-state="ok"] .path-track { background: color-mix(in srgb, var(--path-color) 42%, var(--hairline)); }
+  .path-row[data-state="running"] .path-track {
+    background: repeating-linear-gradient(90deg, var(--path-color) 0 8px, transparent 8px 16px);
+    background-size: 16px 2px; animation: flow 1s linear infinite;
+  }
+  .path-row[data-state="error"] .path-track { background: var(--error); }
+  .path-row[data-state="error"] .path-track::after { background: var(--error); }
+  @keyframes flow { to { background-position-x: 16px; } }
+  .path-meta { font-size: .76rem; color: var(--muted); min-inline-size: 86px; text-align: end; }
+  .path-meta .snap-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .74rem; }
+  .path-meta.is-error { color: var(--error); }
+
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 4px 14px; }
+  .fact { display: flex; gap: 6px; font-size: .8rem; min-width: 0; }
+  .fact dt { color: var(--muted); flex: none; }
+  .fact dd { margin: 0; overflow-wrap: anywhere; }
+
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .actions button {
+    border-radius: 8px; padding: 6px 14px; font-size: .88rem; font-weight: 550;
+    background: var(--surface); border: 1px solid var(--hairline); color: var(--ink);
+  }
+  .actions button.primary { background: var(--ink); color: var(--bg); border-color: transparent; }
+  .actions button[disabled] { opacity: .45; cursor: default; }
+  .spin { display: inline-block; inline-size: 11px; block-size: 11px; border-radius: 999px;
+    border: 2px solid currentColor; border-inline-end-color: transparent; vertical-align: -2px;
+    margin-inline-end: 6px; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+
+  .overlay { position: absolute; inset: 0; background: var(--scrim); display: grid; place-items: center; padding: 18px; z-index: 5; }
+  .dialog { background: var(--surface); border-radius: 12px; padding: 16px 18px; max-width: 380px; display: grid; gap: 10px; }
+  .dialog h4 { margin: 0; font-size: 1rem; font-weight: 650; }
+  .dialog p { font-size: .88rem; color: var(--ink); }
+  .dialog .cost { color: var(--backup); }
+  .dialog .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .dialog .dialog-actions button { border-radius: 8px; }
+  .dialog .dialog-actions .confirm { background: var(--ink); color: var(--bg); border-color: transparent; font-weight: 550; }
+
+  .toast {
+    position: absolute; inset-inline: 0; bottom: 14px; margin-inline: auto; width: fit-content; max-width: calc(100% - 32px);
+    background: var(--ink); color: var(--bg); border-radius: 10px; padding: 8px 14px; font-size: .86rem;
+    display: flex; gap: 8px; align-items: center; animation: rise .22s ease-out;
+  }
+  .toast .t-dot { inline-size: 8px; block-size: 8px; border-radius: 999px; background: var(--push); flex: none; }
+  .toast[data-kind="fail"] .t-dot { background: var(--error); }
+  .toast[data-kind="busy"] .t-dot { background: var(--backup); }
+  @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    .path-row[data-state="running"] .path-track, .spin, .toast { animation: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>s3sync 控制台</h1>
+  <p class="muted">原型使用本地模拟数据：触发动作以约 1.2 秒的模拟周期演示「进行中 → 完成」；进入「失败」场景时下一次触发失败。刷新文件将清除演示操作。</p>
+  <button id="touch-notes" type="button" aria-pressed="false">点读旁注</button>
+  <section id="board" aria-label="全貌">
+    <details class="index"><summary>页面与状态索引</summary><ul id="index"></ul></details>
+    <div id="artboards"></div>
+  </section>
+  <section id="experience" aria-label="连续体验" hidden>
+    <div class="tools">
+      <button id="return-board" type="button">返回全貌</button>
+      <label>场景 <select id="scene-select"></select></label>
+      <button id="reset" type="button">重置场景</button>
+    </div>
+    <div id="live-device"></div>
+  </section>
+</main>
+<div id="note" role="tooltip" hidden>
+  <strong class="note-title"></strong>
+  <ul class="note-rules"></ul>
+</div>
+
+<template id="device-template">
+  <div class="device">
+    <aside class="shell-nav" aria-label="功能导航">
+      <div class="nav-brand"><span class="brand-mark" aria-hidden="true"></span>s3sync</div>
+      <span class="nav-item active" aria-current="page">总览</span>
+      <span class="nav-item" aria-disabled="true">同步日志<span class="soon">规划中</span></span>
+      <span class="nav-item" aria-disabled="true">设置<span class="soon">规划中</span></span>
+      <div class="nav-foot">v1.1.0</div>
+    </aside>
+    <div class="shell-main">
+      <header class="app-head">
+        <h3>总览</h3>
+        <span class="svc-dot" aria-hidden="true"></span>
+        <span class="svc-label"></span>
+        <button type="button" data-action="toggle-pause" data-note="polling"></button>
+        <button type="button" data-action="refresh" data-note="polling">刷新</button>
+      </header>
+      <div class="app-body"></div>
+    </div>
+  </div>
+</template>
+
+<script>
+'use strict';
+
+/* ── 画板分区与场景 ── */
+const groups = [
+  { title: '1. 站点列表', scenes: [
+    { id: 'ready', title: '正常 · 两站点' },
+    { id: 'empty', title: '未配置站点', empty: true },
+    { id: 'error', title: '状态读取失败', banner: true },
+  ] },
+  { title: '2. 触发确认', scenes: [
+    { id: 'push-confirm', title: '推送 · 二次确认', dialog: 'push' },
+    { id: 'pull-confirm', title: '拉取 · 二次确认', dialog: 'pull' },
+    { id: 'backup-confirm', title: '备份 · 二次确认', dialog: 'backup' },
+  ] },
+  { title: '3. 进行中与互斥', scenes: [
+    { id: 'push-running', title: '推送进行中', running: 'push' },
+    { id: 'pull-running', title: '调和进行中', running: 'bisync' },
+    { id: 'backup-running', title: '备份进行中', running: 'backup' },
+    { id: 'busy', title: '重复触发被拒', running: 'bisync', toast: { kind: 'busy', text: '调和已在进行中，本次未触发' } },
+  ] },
+  { title: '4. 失败与恢复', scenes: [
+    { id: 'pull-fail', title: '下一次拉取失败', failNext: true },
+  ] },
+];
+
+const baseSites = [
+  {
+    name: 'JiaweiWu vault', mode: 'bisync', backup: true,
+    bucket: 'jiaweiwu-oss', prefix: 'obsidian', local: '~/vault/JiaweiWu',
+    paths: {
+      push:   { state: 'ok', meta: '上次推送 14:02' },
+      bisync: { state: 'ok', meta: '上次调和 14:30' },
+      backup: { state: 'ok', meta: '快照 3f9a2c1d · 昨天 03:00' },
+    },
+  },
+  {
+    name: '照片归档', mode: 'push', backup: false,
+    bucket: 'photo-archive', prefix: 'raw', local: '~/Photos',
+    paths: { push: { state: 'ok', meta: '上次推送 13:47' } },
+  },
+];
+
+const dialogCopy = {
+  push:   { title: '确认推送？', body: '立即扫描本地变更并上传到 OSS。', btn: '开始推送' },
+  pull:   { title: '确认拉取？', body: '立即跑一轮双向调和：远端变更落地本地，本地变更同步到远端，并处理删除。', btn: '开始拉取' },
+  backup: { title: '确认立即备份？', body: '创建一个新快照，并按保留策略清理旧快照。', btn: '开始备份' },
+};
+
+const notes = {
+  polling: { title: '状态刷新', ready: [
+    '状态每 5 秒自动刷新一次，只读取，不产生任何费用。',
+    '点「暂停」后停止自动刷新，可随时「刷新」或恢复。',
+    '页面绝不自动触发推送、拉取或备份；所有触发都要人工点击。',
+  ] },
+  facts: { title: '站点配置', ready: [
+    '页面只显示站点名称、模式、目标桶与前缀、本地路径等非敏感配置。',
+    '密钥类配置不会显示在页面上。',
+  ] },
+  circuit: { title: '通路状态', ready: [
+    '上行：本地新变更实时上传，由文件变更自动触发。',
+    '调和：定时双向对账，含删除传播；时间到自动跑。',
+    '备份：按计划创建快照并清理旧快照。',
+    '某条通路正在进行时，对应线路流动显示。',
+  ] },
+  pushBtn: { title: '推送按钮', ready: [
+    '点击后先确认；确认后立即扫描本地变更并上传，与实时上传走同一通路。',
+    '推送进行中按钮禁用，不排队、不合并。',
+  ] },
+  pullBtn: { title: '拉取按钮', ready: [
+    '点击后先确认；确认后立即跑一轮双向调和，远端变更落地本地。',
+    '与定时调和互斥：调和进行中无法触发；定时调和开始瞬间的手动触发会收到「已在进行中」提示。',
+  ] },
+  backupBtn: { title: '备份按钮', ready: [
+    '点击后先确认；确认后立即创建一个新快照并按保留策略清理。',
+    '备份进行中按钮禁用；成功后卡片上的快照编号更新。',
+  ] },
+  dialog: { title: '二次确认', ready: [
+    '每次触发都要二次确认，确认框注明将产生 OSS 请求费用。',
+    '点「取消」不产生任何动作。',
+  ] },
+  pushMode: { title: '仅实时上传的站点', ready: [
+    '这类站点不提供手动触发：上传由文件变更自动完成。',
+  ] },
+  empty: { title: '未配置站点', ready: [
+    '服务没有配置站点时显示引导；检查配置文件后点「重新加载」。',
+  ] },
+  banner: { title: '状态读取失败', ready: [
+    '读取失败时保留最后一次已知状态并自动重试，恢复后自动解除。',
+  ] },
+  toast: { title: '触发结果', ready: [
+    '完成或失败都以提示条反馈，失败时说明原因并可重试。',
+  ] },
+};
+
+/* ── 母版渲染 ── */
+const board = document.querySelector('#board');
+const experience = document.querySelector('#experience');
+const live = document.querySelector('#live-device');
+const sceneSelect = document.querySelector('#scene-select');
+const scenes = new Map(groups.flatMap(group => group.scenes.map(scene => [scene.id, scene])));
+const pathColor = { push: 'var(--push)', bisync: 'var(--bisync)', backup: 'var(--backup)' };
+const pathLabel = { push: '上行', bisync: '调和', backup: '备份' };
+let model;
+let startScene;
+let boardEntry;
+let runTimer;
+let toastTimer;
+
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function button(text, action, noteKey) {
+  const node = element('button', text);
+  node.type = 'button';
+  node.dataset.action = action;
+  if (noteKey) node.dataset.note = noteKey;
+  return node;
+}
+function decor(cls) {
+  const node = element('span');
+  node.className = cls;
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}
+function initial(scene) {
+  const state = {
+    id: scene.id, empty: !!scene.empty, banner: !!scene.banner,
+    dialog: scene.dialog ? { path: scene.dialog } : null,
+    running: scene.running ? { site: 'JiaweiWu vault', path: scene.running } : null,
+    toast: scene.toast ? { ...scene.toast } : null,
+    failNext: !!scene.failNext, paused: false, refreshedAt: '14:35',
+  };
+  state.sites = baseSites.map(site => ({
+    ...site,
+    paths: Object.fromEntries(Object.entries(site.paths).map(([k, v]) => [k, { ...v }])),
+  }));
+  return state;
+}
+function pathRow(key, path, runningKey) {
+  const row = element('div');
+  row.className = 'path-row';
+  row.dataset.state = runningKey === key ? 'running' : path.state;
+  row.style.setProperty('--path-color', pathColor[key]);
+  row.replaceChildren(
+    Object.assign(element('span', pathLabel[key]), { className: 'path-name' }),
+    Object.assign(element('span'), { className: 'path-track' }),
+    Object.assign(element('span', path.meta), {
+      className: 'path-meta' + (path.state === 'error' ? ' is-error' : ''),
+    }),
+  );
+  return row;
+}
+function siteCard(site, state) {
+  const run = state.running && state.running.site === site.name ? state.running.path : null;
+  const card = element('article');
+  card.className = 'card' + (run ? ' is-busy' : '');
+  const head = element('div');
+  head.className = 'card-head';
+  head.append(Object.assign(element('span', site.name), { className: 'site-name' }));
+  head.append(Object.assign(element('span', site.mode === 'bisync' ? '双向同步' : '实时上传'), {
+    className: 'badge mode-' + site.mode,
+  }));
+  if (site.backup) head.append(Object.assign(element('span', '备份'), { className: 'badge mode-backup' }));
+  card.append(head);
+
+  const circuit = element('div');
+  circuit.className = 'circuit';
+  circuit.dataset.note = 'circuit';
+  circuit.tabIndex = 0;
+  const keys = Object.keys(site.paths);
+  circuit.append(Object.assign(element('span', '本地'), { className: 'node', style: 'grid-row: 1 / span ' + keys.length + '; grid-column: 1;' }));
+  keys.forEach((key) => {
+    const row = pathRow(key, site.paths[key], run);
+    row.style.gridColumn = '2';
+    circuit.append(row);
+  });
+  circuit.append(Object.assign(element('span', 'OSS'), { className: 'node', style: 'grid-row: 1 / span ' + keys.length + '; grid-column: 3;' }));
+  card.append(circuit);
+
+  const facts = element('dl');
+  facts.className = 'facts';
+  facts.dataset.note = 'facts';
+  facts.tabIndex = 0;
+  const fact = (label, value) => {
+    const wrap = element('div');
+    wrap.className = 'fact';
+    wrap.append(element('dt', label), element('dd', value));
+    return wrap;
+  };
+  facts.append(fact('桶', site.bucket), fact('前缀', site.prefix), fact('本地', site.local));
+  if (site.backup) facts.append(fact('保留', '近 7 天每日'));
+  card.append(facts);
+
+  if (site.mode === 'bisync' || site.backup) {
+    const actions = element('div');
+    actions.className = 'actions';
+    const runningKey = run;
+    if (site.mode === 'bisync') {
+      const push = button('推送', 'trigger:push', 'pushBtn');
+      const pull = button('拉取', 'trigger:pull', 'pullBtn');
+      if (runningKey === 'push') {
+        push.disabled = true;
+        push.prepend(Object.assign(element('span'), { className: 'spin' }));
+      }
+      if (runningKey === 'bisync') {
+        pull.disabled = true;
+        pull.prepend(Object.assign(element('span'), { className: 'spin' }));
+      }
+      actions.append(push, pull);
+    }
+    if (site.backup) {
+      const bak = button('立即备份', 'trigger:backup', 'backupBtn');
+      if (runningKey === 'backup') {
+        bak.disabled = true;
+        bak.prepend(Object.assign(element('span'), { className: 'spin' }));
+      }
+      actions.append(bak);
+    }
+    card.append(actions);
+  } else {
+    const hint = element('p', '变更由文件监控自动上传，无需手动触发。');
+    hint.className = 'auto-hint';
+    hint.dataset.note = 'pushMode';
+    hint.tabIndex = 0;
+    card.append(hint);
+  }
+  return card;
+}
+function renderDevice(state, snapshot = false) {
+  const device = document.querySelector('#device-template').content.firstElementChild.cloneNode(true);
+  device.tabIndex = -1;
+  const body = device.querySelector('.app-body');
+  const label = device.querySelector('.svc-label');
+  const pause = device.querySelector('[data-action="toggle-pause"]');
+
+  if (state.banner) {
+    label.textContent = '最后已知状态 ' + state.refreshedAt;
+    const banner = element('div');
+    banner.className = 'banner';
+    banner.dataset.note = 'banner';
+    banner.append(decor('banner-dot'),
+      element('span', '无法读取服务状态，正在自动重试'),
+      Object.assign(element('span', '以下为最后一次已知状态'), { className: 'banner-sub' }),
+      button('立即重试', 'retry-info'));
+    body.append(banner);
+  } else {
+    label.textContent = '运行中 · 状态更新于 ' + state.refreshedAt;
+  }
+  pause.textContent = state.paused ? '恢复轮询' : '暂停轮询';
+  if (state.paused) {
+    const chip = Object.assign(element('span', '轮询已暂停'), { className: 'pause-chip' });
+    device.querySelector('.app-head').append(chip);
+  }
+
+  if (state.empty) {
+    const block = element('div');
+    block.className = 'empty-block';
+    block.dataset.note = 'empty';
+    block.tabIndex = 0;
+    block.append(element('p', '还没有站点。'));
+    block.append(element('p', '检查服务配置文件，确认站点已按格式填写。'));
+    block.append(button('重新加载', 'retry-info'));
+    body.append(block);
+  } else {
+    for (const site of state.sites) body.append(siteCard(site, state));
+  }
+
+  if (state.dialog) {
+    const copy = dialogCopy[state.dialog.path];
+    const overlay = element('div');
+    overlay.className = 'overlay';
+    const dialog = element('div');
+    dialog.className = 'dialog';
+    dialog.dataset.note = 'dialog';
+    dialog.tabIndex = 0;
+    dialog.append(element('h4', copy.title), element('p', copy.body),
+      Object.assign(element('p', '将产生 OSS 请求费用。'), { className: 'cost' }));
+    const row = element('div');
+    row.className = 'dialog-actions';
+    row.append(button('取消', 'dialog:cancel'), button(copy.btn, 'dialog:confirm:' + state.dialog.path));
+    row.lastElementChild.className = 'confirm';
+    dialog.append(row);
+    overlay.append(dialog);
+    device.append(overlay);
+  }
+  if (state.toast) {
+    const toast = element('div');
+    toast.className = 'toast';
+    toast.dataset.kind = state.toast.kind;
+    toast.dataset.note = 'toast';
+    toast.tabIndex = 0;
+    toast.append(decor('t-dot'), element('span', state.toast.text));
+    device.append(toast);
+  }
+  if (snapshot) device.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  for (const target of device.querySelectorAll('[data-note]')) {
+    if (target.tabIndex >= 0 && !target.querySelector('button')) target.tabIndex = 0;
+  }
+  return device;
+}
+
+/* ── 全貌 ── */
+function paintBoard() {
+  for (const group of groups) {
+    const section = element('section');
+    section.className = 'section';
+    section.append(element('h2', group.title));
+    const grid = element('div');
+    grid.className = 'grid';
+    for (const scene of group.scenes) {
+      const tile = element('article');
+      tile.className = 'tile';
+      tile.id = scene.id;
+      const heading = element('div');
+      heading.className = 'tile-heading';
+      const enter = button('进入体验', 'enter');
+      enter.setAttribute('aria-label', '进入体验：' + scene.title);
+      enter.addEventListener('click', () => {
+        boardEntry = enter;
+        openScene(scene.id);
+      });
+      heading.append(element('h3', '控制台页 · ' + scene.title), enter);
+      tile.append(heading, renderDevice(initial(scene), true));
+      grid.append(tile);
+
+      const link = element('a', group.title + ' · ' + scene.title);
+      link.href = '#' + scene.id;
+      const item = element('li');
+      item.append(link);
+      document.querySelector('#index').append(item);
+      sceneSelect.add(new Option(scene.title, scene.id));
+    }
+    section.append(grid);
+    document.querySelector('#artboards').append(section);
+  }
+}
+
+/* ── 体验 ── */
+function renderLive() {
+  closeNote();
+  live.replaceChildren(renderDevice(model));
+  live.querySelector('.device').focus({ preventScroll: true });
+}
+function openScene(id) {
+  clearTimers();
+  startScene = id;
+  sceneSelect.value = id;
+  model = initial(scenes.get(id));
+  board.hidden = true;
+  experience.hidden = false;
+  renderLive();
+}
+function clearTimers() {
+  clearTimeout(runTimer);
+  clearTimeout(toastTimer);
+}
+function showToast(kind, text, sticky) {
+  model.toast = { kind, text };
+  renderLive();
+  clearTimeout(toastTimer);
+  if (!sticky) toastTimer = setTimeout(() => { model.toast = null; renderLive(); }, 3000);
+}
+function applyOutcome(ok) {
+  const { site: siteName, path: pathKey } = model.running;
+  const site = model.sites.find(s => s.name === siteName);
+  const path = site.paths[pathKey];
+  if (ok) {
+    path.state = 'ok';
+    if (pathKey === 'backup') path.meta = '快照 7b21e940 · 刚刚';
+    else path.meta = '上次' + pathLabel[pathKey] + ' 刚刚';
+    showToast('ok', { push: '推送完成 · 用时 1.2 秒', bisync: '调和完成 · 远端 3 个变更已落地', backup: '备份完成 · 快照 7b21e940' }[pathKey], false);
+  } else {
+    path.state = 'error';
+    path.meta = '上次失败 · 刚刚';
+    showToast('fail', { push: '推送失败：网络超时', bisync: '调和失败：远端列表超时', backup: '备份失败：备份仓库不可达' }[pathKey] + '。可重试。', false);
+  }
+  model.running = null;
+  renderLive();
+}
+function startRun(actionKey) {
+  const siteName = model.dialog?.site;
+  model.dialog = null;
+  const pathKey = { pull: 'bisync' }[actionKey] || actionKey;
+  model.running = { site: siteName, path: pathKey };
+  const ok = !(model.failNext && pathKey === 'bisync');
+  model.failNext = false;
+  renderLive();
+  runTimer = setTimeout(() => applyOutcome(ok), 1200);
+}
+live.addEventListener('click', event => {
+  if (event.defaultPrevented) return;
+  const action = event.target.closest('[data-action]')?.dataset.action;
+  if (!action) return;
+  if (action === 'toggle-pause') {
+    model.paused = !model.paused;
+    renderLive();
+  }
+  if (action === 'refresh' || action === 'retry-info') {
+    model.banner = false;
+    model.empty = false;
+    model.refreshedAt = '刚刚';
+    showToast('ok', action === 'refresh' ? '状态已刷新' : '已重新加载', false);
+  }
+  if (action.startsWith('trigger:')) {
+    model.toast = null;
+    model.dialog = { path: action.split(':')[1], site: event.target.closest('.card')?.querySelector('.site-name')?.textContent };
+    renderLive();
+  }
+  if (action === 'dialog:cancel') {
+    model.dialog = null;
+    renderLive();
+  }
+  if (action.startsWith('dialog:confirm:')) {
+    startRun(action.split(':')[2]);
+  }
+});
+
+document.querySelector('#return-board').addEventListener('click', () => {
+  clearTimers();
+  closeNote();
+  experience.hidden = true;
+  board.hidden = false;
+  boardEntry?.focus();
+});
+sceneSelect.addEventListener('change', () => openScene(sceneSelect.value));
+document.querySelector('#reset').addEventListener('click', () => openScene(startScene));
+
+/* ── 旁注气泡 ── */
+const bubble = document.querySelector('#note');
+const touchButton = document.querySelector('#touch-notes');
+let anchor;
+let describedControl;
+let focusAnchor;
+let hideTimer;
+let keyboardInput = true;
+
+function noteTarget(target) {
+  return target instanceof Element ? target.closest('.device [data-note]') : null;
+}
+function describeControl(control) {
+  if (describedControl === control) return;
+  if (describedControl) {
+    const ids = (describedControl.getAttribute('aria-describedby') || '').split(/\s+/)
+      .filter(id => id && id !== bubble.id);
+    if (ids.length) describedControl.setAttribute('aria-describedby', ids.join(' '));
+    else describedControl.removeAttribute('aria-describedby');
+  }
+  describedControl = control;
+  if (control) {
+    const description = control.getAttribute('aria-describedby');
+    control.setAttribute('aria-describedby', description ? description + ' ' + bubble.id : bubble.id);
+  }
+}
+function closeNote() {
+  clearTimeout(hideTimer);
+  anchor?.classList.remove('annotated');
+  describeControl(null);
+  anchor = null;
+  bubble.hidden = true;
+  if (bubble.classList.contains('inline-note')) {
+    bubble.classList.remove('inline-note');
+    document.body.append(bubble);
+  }
+}
+function positionNote() {
+  if (!anchor) return;
+  const rect = anchor.getBoundingClientRect();
+  const device = anchor.closest('.device');
+  const frame = device.getBoundingClientRect();
+  const pad = 8;
+  const gap = 10;
+  const top = Math.max(rect.top, frame.top, pad);
+  const bottom = Math.min(rect.bottom, frame.bottom, innerHeight - pad);
+  const left = Math.max(rect.left, frame.left, pad);
+  const right = Math.min(rect.right, frame.right, innerWidth - pad);
+  if (top >= bottom || left >= right) return closeNote();
+  if (bubble.classList.contains('inline-note')) return;
+
+  const width = bubble.offsetWidth;
+  const aligned = Math.max(pad, Math.min(left, innerWidth - pad - width));
+  const candidates = [
+    { x: right + gap, start: top, end: innerHeight - pad },
+    { x: left - gap - width, start: top, end: innerHeight - pad },
+    { x: aligned, start: bottom + gap, end: innerHeight - pad },
+    { x: aligned, start: pad, end: top - gap, alignEnd: true },
+  ].filter(slot => slot.x >= pad && slot.x + width <= innerWidth - pad && slot.end > slot.start);
+  const scope = device.closest('.tile') || experience;
+  const controls = [...scope.querySelectorAll('button, input, select')]
+    .filter(control => !anchor.contains(control) && !control.hidden)
+    .map(control => control.getBoundingClientRect());
+  for (const slot of candidates) {
+    for (const control of controls) {
+      if (!control.width || !control.height || control.left >= slot.x + width || control.right <= slot.x
+          || control.bottom <= slot.start || control.top >= slot.end) continue;
+      if (slot.alignEnd) slot.start = Math.max(slot.start, control.bottom + pad);
+      else slot.end = Math.min(slot.end, control.top - pad);
+    }
+  }
+  bubble.style.maxHeight = '';
+  const naturalHeight = bubble.offsetHeight;
+  const available = slot => slot.end - slot.start;
+  const slot = candidates.find(candidate => available(candidate) >= naturalHeight)
+    || candidates.sort((a, b) => available(b) - available(a))[0];
+  if (!slot || available(slot) < 32) {
+    bubble.classList.add('inline-note');
+    device.after(bubble);
+    return;
+  }
+  bubble.style.maxHeight = available(slot) + 'px';
+  bubble.style.left = slot.x + 'px';
+  bubble.style.top = (slot.alignEnd ? slot.end - bubble.offsetHeight : slot.start) + 'px';
+}
+function showNote(target) {
+  if (!target) return;
+  clearTimeout(hideTimer);
+  const control = target.contains(document.activeElement) ? document.activeElement : target;
+  if (target === anchor) {
+    describeControl(control);
+    return;
+  }
+  const rule = notes[target.dataset.note];
+  const status = target.closest('.device').dataset.status;
+  const items = rule?.[status] ?? rule?.ready;
+  if (!items?.length) return;
+  closeNote();
+  anchor = target;
+  bubble.querySelector('.note-title').textContent = rule.title;
+  bubble.querySelector('.note-rules').replaceChildren(...items.map(item => element('li', item)));
+  bubble.hidden = false;
+  anchor.classList.add('annotated');
+  describeControl(control);
+  positionNote();
+}
+function delayClose() {
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(closeNote, 160);
+}
+document.addEventListener('pointerover', event => {
+  if (event.pointerType === 'touch') return;
+  if (bubble.contains(event.target)) return clearTimeout(hideTimer);
+  showNote(noteTarget(event.target));
+});
+document.addEventListener('pointerout', event => {
+  if (event.pointerType === 'touch') return;
+  if (!bubble.contains(event.target) && noteTarget(event.target) !== anchor) return;
+  if (bubble.contains(event.relatedTarget) || noteTarget(event.relatedTarget) === anchor || anchor === focusAnchor) return;
+  delayClose();
+});
+document.addEventListener('focusin', event => {
+  focusAnchor = noteTarget(event.target);
+  if (focusAnchor && keyboardInput && event.target.matches(':focus-visible')) showNote(focusAnchor);
+  else focusAnchor = null;
+});
+document.addEventListener('focusout', () => {
+  if (anchor && anchor === focusAnchor) closeNote();
+  focusAnchor = null;
+});
+document.addEventListener('keydown', event => {
+  keyboardInput = true;
+  if (event.key === 'Escape' && anchor) closeNote();
+});
+document.addEventListener('pointerdown', event => {
+  keyboardInput = false;
+  if (touchButton.getAttribute('aria-pressed') === 'true' && event.target.closest('.device')) event.preventDefault();
+});
+touchButton.addEventListener('click', () => {
+  const active = touchButton.getAttribute('aria-pressed') !== 'true';
+  touchButton.setAttribute('aria-pressed', String(active));
+  touchButton.textContent = active ? '退出点读' : '点读旁注';
+  closeNote();
+});
+document.addEventListener('click', event => {
+  if (touchButton.getAttribute('aria-pressed') !== 'true' || touchButton.contains(event.target)) return;
+  if (!event.target.closest('.device')) return closeNote();
+  event.preventDefault();
+  event.stopPropagation();
+  const target = noteTarget(event.target);
+  if (target && target !== anchor) showNote(target);
+  else closeNote();
+}, true);
+window.addEventListener('scroll', positionNote, true);
+window.addEventListener('resize', positionNote);
+paintBoard();
+</script>
+</body>
+</html>

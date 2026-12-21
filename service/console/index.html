@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>s3sync 控制台</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f2f4f7; --surface: #ffffff; --ink: #182430; --muted: #5d6e80;
+    --hairline: #d8e0e8; --push: #0b8a6e; --bisync: #5a5fcf; --backup: #b06018;
+    --error: #be3a2b; --focus: #3557c9; --scrim: rgba(24, 36, 48, .38);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f151c; --surface: #182231; --ink: #dfe8f2; --muted: #8fa3b8;
+      --hairline: #2c3a4a; --push: #2fb393; --bisync: #8a8fe8; --backup: #e09a4a;
+      --error: #e46755; --focus: #7c9ee8; --scrim: rgba(5, 10, 16, .55);
+    }
+  }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.6 system-ui, -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  h1, h2, h3, h4, p { margin: 0; }
+  button { font: inherit; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+  .shell { display: grid; grid-template-columns: clamp(168px, 18%, 216px) minmax(0, 1fr); min-height: 100vh; }
+  .shell-nav {
+    display: flex; flex-direction: column; gap: 4px;
+    background: var(--surface); border-inline-end: 1px solid var(--hairline); padding: 16px 12px;
+  }
+  .nav-brand { display: flex; align-items: center; gap: 8px; padding: 2px 10px 14px; font-size: 1rem; font-weight: 650; letter-spacing: -.01em; }
+  .brand-mark { inline-size: 11px; block-size: 11px; border-radius: 3px; background: var(--push); flex: none; }
+  .nav-item { display: flex; align-items: center; gap: 6px; font-size: .9rem; padding: 7px 10px; border-radius: 8px; color: var(--muted); white-space: nowrap; }
+  .nav-item.active {
+    background: color-mix(in srgb, var(--focus) 11%, var(--surface));
+    color: var(--ink); font-weight: 550; box-shadow: inset 2px 0 0 var(--focus);
+  }
+  .nav-item .soon { margin-inline-start: auto; font-size: .68rem; color: var(--muted); border: 1px solid var(--hairline); border-radius: 999px; padding: 0 7px; }
+  .nav-foot { margin-block-start: auto; padding: 12px 10px 0; font-size: .72rem; color: var(--muted); }
+  @media (max-width: 560px) {
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    .shell-nav { flex-direction: row; align-items: center; border-inline-end: 0; border-block-end: 1px solid var(--hairline); padding: 10px 12px; }
+    .nav-brand { padding: 0 8px 0 0; }
+    .nav-item { padding: 5px 9px; }
+    .nav-item .soon, .nav-foot { display: none; }
+  }
+  .shell-main { display: flex; flex-direction: column; min-width: 0; }
+  .app-head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 13px 22px; background: var(--surface); border-block-end: 1px solid var(--hairline);
+  }
+  .app-head h1 { font-size: 1.05rem; font-weight: 650; letter-spacing: -.01em; margin-inline-end: auto; }
+  .svc-dot { inline-size: 8px; block-size: 8px; border-radius: 999px; background: var(--push); }
+  .svc-dot.off { background: var(--error); }
+  .svc-label { font-size: .84rem; color: var(--muted); }
+  .app-head button { border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); color: inherit; padding: 6px 12px; }
+  .pause-chip { font-size: .78rem; color: var(--backup); border: 1px solid var(--hairline); border-radius: 999px; padding: 1px 9px; }
+  .app-body { padding: 16px 22px 24px; display: grid; gap: 14px; align-content: start; max-width: 980px; width: 100%; margin: 0 auto; }
+
+  .banner {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    border: 1px solid var(--error); border-radius: 10px; padding: 9px 12px; font-size: .88rem;
+  }
+  .banner .banner-dot { inline-size: 8px; block-size: 8px; border-radius: 999px; background: var(--error); }
+  .banner button { margin-inline-start: auto; border: 1px solid var(--hairline); border-radius: 7px; background: var(--surface); color: inherit; }
+  .banner .banner-sub { color: var(--muted); }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px;
+    padding: 14px 16px; display: grid; gap: 12px;
+  }
+  .card.is-busy { border-inline-start: 3px solid var(--bisync); }
+  .card-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .card-head .site-name { font-size: 1.06rem; font-weight: 650; letter-spacing: -.01em; margin-inline-end: auto; }
+  .badge { font-size: .75rem; font-weight: 550; border-radius: 999px; padding: 2px 10px; border: 1px solid currentColor; }
+  .badge.mode-bisync { color: var(--bisync); }
+  .badge.mode-push { color: var(--push); }
+  .badge.mode-backup { color: var(--backup); }
+
+  .circuit { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 12px; align-items: center; }
+  .node {
+    writing-mode: vertical-rl; text-orientation: upright; font-size: .74rem; font-weight: 550;
+    color: var(--muted); border: 1px solid var(--hairline); border-radius: 8px; padding: 7px 4px;
+    background: var(--bg);
+  }
+  .path-row { display: grid; grid-template-columns: 52px 1fr auto; align-items: center; gap: 8px; }
+  .path-name { font-size: .8rem; font-weight: 550; }
+  .path-track { position: relative; block-size: 2px; background: var(--hairline); border-radius: 2px; }
+  .path-track::after {
+    content: ""; position: absolute; inset-block-start: -2.5px; inline-size: 7px; block-size: 7px;
+    border-radius: 999px; background: var(--path-color, var(--muted)); inset-inline-start: 0;
+  }
+  .path-row[data-state="ok"] .path-track { background: color-mix(in srgb, var(--path-color) 42%, var(--hairline)); }
+  .path-row[data-state="running"] .path-track {
+    background: repeating-linear-gradient(90deg, var(--path-color) 0 8px, transparent 8px 16px);
+    background-size: 16px 2px; animation: flow 1s linear infinite;
+  }
+  .path-row[data-state="error"] .path-track,
+  .path-row[data-state="error"] .path-track::after { background: var(--error); }
+  @keyframes flow { to { background-position-x: 16px; } }
+  .path-meta { font-size: .76rem; color: var(--muted); min-inline-size: 86px; text-align: end; }
+  .path-meta.is-error { color: var(--error); }
+
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 4px 14px; }
+  .fact { display: flex; gap: 6px; font-size: .8rem; min-width: 0; }
+  .fact dt { color: var(--muted); flex: none; }
+  .fact dd { margin: 0; overflow-wrap: anywhere; }
+
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .actions button {
+    border-radius: 8px; padding: 6px 14px; font-size: .88rem; font-weight: 550;
+    background: var(--surface); border: 1px solid var(--hairline); color: var(--ink);
+  }
+  .actions button[disabled] { opacity: .45; cursor: default; }
+  .spin { display: inline-block; inline-size: 11px; block-size: 11px; border-radius: 999px;
+    border: 2px solid currentColor; border-inline-end-color: transparent; vertical-align: -2px;
+    margin-inline-end: 6px; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  .auto-hint { margin: 0; font-size: .8rem; color: var(--muted); text-align: end; }
+
+  .empty-block { display: grid; justify-items: center; gap: 10px; padding-block: 30px; }
+  .empty-block p { color: var(--muted); }
+  .empty-block button { border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); color: inherit; }
+
+  .overlay { position: fixed; inset: 0; background: var(--scrim); display: grid; place-items: center; padding: 18px; z-index: 5; }
+  .dialog { background: var(--surface); border-radius: 12px; padding: 16px 18px; max-width: 400px; display: grid; gap: 10px; }
+  .dialog h4 { font-size: 1rem; font-weight: 650; }
+  .dialog p { font-size: .88rem; }
+  .dialog .cost { color: var(--backup); }
+  .dialog .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .dialog .dialog-actions button { border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); color: inherit; }
+  .dialog .dialog-actions .confirm { background: var(--ink); color: var(--bg); border-color: transparent; font-weight: 550; }
+
+  .toast {
+    position: fixed; inset-inline: 0; bottom: 18px; margin-inline: auto; width: fit-content; max-width: calc(100% - 32px);
+    background: var(--ink); color: var(--bg); border-radius: 10px; padding: 8px 14px; font-size: .86rem;
+    display: flex; gap: 8px; align-items: center; animation: rise .22s ease-out; z-index: 9;
+  }
+  .toast .t-dot { inline-size: 8px; block-size: 8px; border-radius: 999px; background: var(--push); flex: none; }
+  .toast[data-kind="fail"] .t-dot { background: var(--error); }
+  .toast[data-kind="busy"] .t-dot { background: var(--backup); }
+  @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    .path-row[data-state="running"] .path-track, .spin, .toast { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="shell-nav" aria-label="功能导航">
+    <div class="nav-brand"><span class="brand-mark" aria-hidden="true"></span>s3sync</div>
+    <span class="nav-item active" aria-current="page">总览</span>
+    <span class="nav-item" aria-disabled="true">同步日志<span class="soon">规划中</span></span>
+    <span class="nav-item" aria-disabled="true">设置<span class="soon">规划中</span></span>
+    <div class="nav-foot" id="nav-version"></div>
+  </aside>
+  <div class="shell-main">
+    <header class="app-head">
+      <h1>总览</h1>
+      <span class="svc-dot" id="svc-dot" aria-hidden="true"></span>
+      <span class="svc-label" id="svc-label">连接中…</span>
+      <span class="pause-chip" id="pause-chip" hidden>轮询已暂停</span>
+      <button type="button" id="toggle-pause">暂停轮询</button>
+      <button type="button" id="refresh">刷新</button>
+    </header>
+    <main class="app-body" id="app-body"></main>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+/* ── 状态 ── */
+const POLL_MS = 5000;
+let version = '';
+let sites = [];            // /api/sites 的 SITES
+let connected = false;     // 上一次轮询是否成功
+let lastOkAt = null;
+let paused = false;
+let pollTimer = null;
+let toastTimer = null;
+let dialog = null;         // { site: SiteView, action: 'push'|'pull'|'backup' }
+let toast = null;          // { kind: 'ok'|'fail'|'busy', text }
+const pending = new Map(); // 触发等待确认：siteName+action -> { prevSnapshot, since }
+
+/* ── 文案 ── */
+const dialogCopy = {
+  push:   { title: '确认推送？', body: '立即扫描本地变更并上传到 OSS。', btn: '开始推送' },
+  pull:   { title: '确认拉取？', body: '立即跑一轮双向调和：远端变更落地本地，本地变更同步到远端，并处理删除。', btn: '开始拉取' },
+  backup: { title: '确认立即备份？', body: '创建一个新快照，并按保留策略清理旧快照。', btn: '开始备份' },
+};
+const pathLabel = { push: '上行', bisync: '调和', backup: '备份' };
+const pathColor = { push: 'var(--push)', bisync: 'var(--bisync)', backup: 'var(--backup)' };
+const failCopy = {
+  push: '推送失败', bisync: '调和失败', backup: '备份失败',
+};
+const okCopy = {
+  push: '推送完成', bisync: '调和完成', backup: '备份完成',
+};
+
+/* ── 工具 ── */
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function hhmm(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+}
+function shortId(id) { return (id || '').slice(0, 8); }
+function snapshotOf(site, action) {
+  return action === 'push' ? site.PUSH : action === 'pull' ? site.PULL : site.BACKUP;
+}
+
+/* ── 渲染 ── */
+function render() {
+  const dot = document.querySelector('#svc-dot');
+  const label = document.querySelector('#svc-label');
+  dot.classList.toggle('off', !connected);
+  if (connected) {
+    label.textContent = '运行中 · 状态更新于 ' + (lastOkAt ? hhmm(lastOkAt.toISOString()) : '—');
+  } else if (lastOkAt) {
+    label.textContent = '连接中断 · 最后已知 ' + hhmm(lastOkAt.toISOString());
+  } else {
+    label.textContent = '连接中…';
+  }
+  document.querySelector('#pause-chip').hidden = !paused;
+  document.querySelector('#toggle-pause').textContent = paused ? '恢复轮询' : '暂停轮询';
+  if (version) document.querySelector('#nav-version').textContent = 'v' + version;
+
+  const body = document.querySelector('#app-body');
+  // 动态层（弹窗/toast）整层重建：先清旧节点，避免关闭后 DOM 残留
+  body.parentElement.querySelectorAll('.overlay, .toast').forEach(n => n.remove());
+  body.replaceChildren();
+
+  if (connected && sites.length === 0) {
+    const block = el('div', 'empty-block');
+    block.append(el('p', '', '还没有站点。'),
+      el('p', '', '检查服务配置文件，确认站点已按格式填写。'));
+    const btn = el('button', '', '重新加载');
+    btn.addEventListener('click', () => poll(true));
+    block.append(btn);
+    body.append(block);
+    return;
+  }
+  if (!connected && lastOkAt) {
+    const banner = el('div', 'banner');
+    banner.append(el('span', 'banner-dot'),
+      el('span', '', '无法读取服务状态，正在自动重试'),
+      el('span', 'banner-sub', '以下为最后一次已知状态'));
+    const btn = el('button', '', '立即重试');
+    btn.addEventListener('click', () => poll(true));
+    banner.append(btn);
+    body.append(banner);
+  }
+  for (const site of sites) body.append(siteCard(site));
+  if (dialog) body.parentElement.append(buildDialog());
+  if (toast) body.parentElement.append(buildToast());
+}
+
+function badge(text, cls) {
+  const b = el('span', 'badge ' + cls, text);
+  return b;
+}
+
+function pathRow(action, snap, runningHere) {
+  const row = el('div', 'path-row');
+  row.style.setProperty('--path-color', pathColor[action]);
+  let state = 'ok';
+  let meta = '等待首轮';
+  if (runningHere || snap.Running) state = 'running';
+  if (snap.LastError) { state = 'error'; meta = '上次失败 · ' + (hhmm(snap.LastRun) || '—'); }
+  else if (snap.LastRun) {
+    meta = action === 'backup' && snap.LastSnapshotID
+      ? '快照 ' + shortId(snap.LastSnapshotID) + ' · ' + hhmm(snap.LastRun)
+      : '上次' + pathLabel[action] + ' ' + hhmm(snap.LastRun);
+  }
+  if (runningHere) meta = '进行中…';
+  row.dataset.state = state;
+  row.append(el('span', 'path-name', pathLabel[action]), el('span', 'path-track'),
+    el('span', 'path-meta' + (state === 'error' ? ' is-error' : ''), meta));
+  return row;
+}
+
+function siteCard(site) {
+  const card = el('article', 'card');
+  const busyActions = [...pending.keys()].filter(k => k.startsWith(site.NAME + '|'));
+  if (busyActions.length) card.classList.add('is-busy');
+
+  const head = el('div', 'card-head');
+  head.append(el('span', 'site-name', site.NAME),
+    badge(site.SYNCMODE === 'bisync' ? '双向同步' : '实时上传', 'mode-' + site.SYNCMODE));
+  if (site.BACKUP) head.append(badge('备份', 'mode-backup'));
+  card.append(head);
+
+  const rows = [];
+  if (site.PUSH) rows.push(['push', site.PUSH]);
+  if (site.PULL) rows.push(['bisync', site.PULL]);
+  if (site.BACKUP) rows.push(['backup', site.BACKUP]);
+  if (rows.length) {
+    const circuit = el('div', 'circuit');
+    circuit.append(el('span', 'node', '本地'));
+    const mid = el('div');
+    mid.style.display = 'grid';
+    mid.style.gap = '6px';
+    for (const [action, snap] of rows) {
+      const runningHere = [...pending.keys()].some(k => k === site.NAME + '|' + action);
+      mid.append(pathRow(action, snap, runningHere));
+    }
+    circuit.append(mid, el('span', 'node', 'OSS'));
+    card.append(circuit);
+  }
+
+  const facts = el('dl', 'facts');
+  const fact = (label, value) => {
+    const wrap = el('div', 'fact');
+    wrap.append(el('dt', '', label), el('dd', '', value));
+    return wrap;
+  };
+  facts.append(fact('桶', site.BUCKET), fact('前缀', site.BUCKETPATH || '—'), fact('本地', site.LOCALPATH));
+  if (site.RETENTION && (site.RETENTION.KeepDaily || site.RETENTION.KeepWeekly || site.RETENTION.KeepMonthly)) {
+    const parts = [];
+    if (site.RETENTION.KeepDaily) parts.push('近 ' + site.RETENTION.KeepDaily + ' 天每日');
+    if (site.RETENTION.KeepWeekly) parts.push('近 ' + site.RETENTION.KeepWeekly + ' 周每周');
+    if (site.RETENTION.KeepMonthly) parts.push('近 ' + site.RETENTION.KeepMonthly + ' 月每月');
+    facts.append(fact('保留', parts.join(' · ')));
+  }
+  card.append(facts);
+
+  const canPush = site.SYNCMODE === 'push' || site.SYNCMODE === 'bisync';
+  const canPull = !!site.PULL;
+  const canBackup = !!site.BACKUP;
+  if (canPush || canBackup) {
+    const actions = el('div', 'actions');
+    const busy = k => pending.has(site.NAME + '|' + k);
+    if (canPush) {
+      const push = el('button', '', busy('push') ? '推送中…' : '推送');
+      push.disabled = busy('push');
+      if (busy('push')) push.prepend(el('span', 'spin'));
+      push.addEventListener('click', () => openDialog(site, 'push'));
+      actions.append(push);
+    }
+    if (canPull) {
+      const pull = el('button', '', busy('pull') ? '调和中…' : '拉取');
+      pull.disabled = busy('pull');
+      if (busy('pull')) pull.prepend(el('span', 'spin'));
+      pull.addEventListener('click', () => openDialog(site, 'pull'));
+      actions.append(pull);
+    }
+    if (canBackup) {
+      const bak = el('button', '', busy('backup') ? '备份中…' : '立即备份');
+      bak.disabled = busy('backup');
+      if (busy('backup')) bak.prepend(el('span', 'spin'));
+      bak.addEventListener('click', () => openDialog(site, 'backup'));
+      actions.append(bak);
+    }
+    card.append(actions);
+  } else if (!rows.length) {
+    const hint = el('p', 'auto-hint', '该站点未启用同步或备份通路。');
+    card.append(hint);
+  } else {
+    const hint = el('p', 'auto-hint', '变更由文件监控自动上传，无需手动触发。');
+    card.append(hint);
+  }
+  return card;
+}
+
+function buildDialog() {
+  const copy = dialogCopy[dialog.action];
+  const overlay = el('div', 'overlay');
+  const box = el('div', 'dialog');
+  box.append(el('h4', '', copy.title), el('p', '', copy.body),
+    el('p', 'cost', '将产生 OSS 请求费用。'));
+  const row = el('div', 'dialog-actions');
+  const cancel = el('button', '', '取消');
+  cancel.addEventListener('click', () => { dialog = null; render(); });
+  const ok = el('button', 'confirm', copy.btn);
+  ok.addEventListener('click', () => { const d = dialog; dialog = null; trigger(d.site, d.action); });
+  row.append(cancel, ok);
+  box.append(row);
+  overlay.append(box);
+  return overlay;
+}
+
+function buildToast() {
+  const t = el('div', 'toast');
+  t.dataset.kind = toast.kind;
+  t.append(el('span', 't-dot'), el('span', '', toast.text));
+  return t;
+}
+
+/* ── 交互 ── */
+function showToast(kind, text, sticky) {
+  toast = { kind, text };
+  render();
+  clearTimeout(toastTimer);
+  if (!sticky) toastTimer = setTimeout(() => { toast = null; render(); }, 3500);
+}
+
+function openDialog(site, action) {
+  toast = null;
+  dialog = { site, action };
+  render();
+}
+
+async function trigger(site, action) {
+  const key = site.NAME + '|' + action;
+  const prev = snapshotOf(site, action);
+  let resp;
+  try {
+    resp = await fetch('/api/sites/' + encodeURIComponent(site.NAME) + '/' + action, { method: 'POST' });
+  } catch (err) {
+    showToast('fail', '触发失败：无法连接服务');
+    return;
+  }
+  if (resp.status === 409) {
+    showToast('busy', { push: '推送已在进行中，本次未触发', pull: '调和已在进行中，本次未触发', backup: '备份已在进行中，本次未触发' }[action]);
+    return;
+  }
+  if (!resp.ok) {
+    showToast('fail', '触发失败：HTTP ' + resp.status);
+    return;
+  }
+  pending.set(key, { prev: prev ? { LastRun: prev.LastRun } : { LastRun: '' }, since: Date.now() });
+  render();
+}
+
+/* pending 轮到收尾：对应通路 Running 回落且 LastRun 前进 → 完成/失败 toast */
+function settlePending() {
+  for (const [key, p] of [...pending.entries()]) {
+    const [siteName, action] = key.split('|');
+    const site = sites.find(s => s.NAME === siteName);
+    const snap = site ? snapshotOf(site, action) : null;
+    if (!snap) { pending.delete(key); continue; }
+    if (snap.Running) continue;
+    if (snap.LastRun && snap.LastRun !== p.prev.LastRun) {
+      pending.delete(key);
+      if (snap.LastError) showToast('fail', failCopy[action] + '：' + snap.LastError);
+      else showToast('ok', okCopy[action]);
+    } else if (Date.now() - p.since > 10 * 60 * 1000) {
+      pending.delete(key);
+    }
+  }
+}
+
+/* ── 轮询 ── */
+async function poll(manual) {
+  try {
+    const resp = await fetch('/api/sites', { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    version = data.VERSION || version;
+    sites = data.SITES || [];
+    connected = true;
+    lastOkAt = new Date();
+    if (manual) showToast('ok', '状态已刷新');
+  } catch (err) {
+    if (connected) lastOkAt = new Date();
+    connected = false;
+  }
+  settlePending();
+  render();
+}
+
+function schedulePoll() {
+  clearInterval(pollTimer);
+  if (!paused) pollTimer = setInterval(() => poll(false), POLL_MS);
+}
+
+document.querySelector('#toggle-pause').addEventListener('click', () => {
+  paused = !paused;
+  render();
+  schedulePoll();
+});
+document.querySelector('#refresh').addEventListener('click', () => poll(true));
+
+poll(false);
+schedulePoll();
+</script>
+</body>
+</html>

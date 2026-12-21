@@ -21,6 +21,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -256,5 +257,63 @@ func TestPprofHandler(t *testing.T) {
 	leakResp.Body.Close()
 	if leakResp.StatusCode != http.StatusNotFound {
 		t.Errorf("httpServer must not serve /debug/pprof/: got %d, want 404", leakResp.StatusCode)
+	}
+}
+
+// TestConsoleHandler 控制台页面（OWN-5 切片②）：
+// 根路径返回嵌入 HTML；/api/sites 等路由不受 GET /{$} 模式影响
+func TestConsoleHandler(t *testing.T) {
+	// config 是包级指针，单独跑本测试时为 nil：填最小配置（一个 push 站点）
+	origConfig := config
+	config = &Config{Sites: []Site{{Name: "console-test", SyncMode: "push"}}}
+	defer func() { config = origConfig }()
+
+	reloadChan := make(chan bool, 1)
+	go func() {
+		for range reloadChan {
+		}
+	}()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", handlerWrapper(infoHandler))
+	mux.HandleFunc("/info", handlerWrapper(infoHandler))
+	mux.HandleFunc("GET /{$}", handlerWrapper(consoleHandler))
+	mux.HandleFunc("GET /api/sites", handlerWrapper(sitesHandler))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / returned %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want text/html; charset=utf-8", ct)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyStr := string(body)
+	for _, marker := range []string{"s3sync 控制台", "/api/sites", "nav-version"} {
+		if !strings.Contains(bodyStr, marker) {
+			t.Errorf("console page missing marker %q", marker)
+		}
+	}
+
+	// 路由互不干扰：/api/sites 仍是 JSON 视图
+	apiResp, err := http.Get(srv.URL + "/api/sites")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer apiResp.Body.Close()
+	if ct := apiResp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("/api/sites Content-Type = %q, want application/json", ct)
+	}
+	var sites SitesResponse
+	if err := json.NewDecoder(apiResp.Body).Decode(&sites); err != nil {
+		t.Fatalf("/api/sites body not valid SitesResponse JSON: %v", err)
 	}
 }
