@@ -385,7 +385,7 @@ func TestScheduledRunSkipsWhenManualGuardHeld(t *testing.T) {
 		site := Site{Name: "sched-backup", SyncMode: "push", Bucket: "b", LocalPath: "/tmp/sched-backup",
 			Backup: BackupConfig{Enabled: true, RepoBucket: "repo", Password: "p",
 				ResticPath: resticBin, Interval: time.Second,
-				Retention:  RetentionConfig{KeepDaily: 7}}}
+				Retention: RetentionConfig{KeepDaily: 7}}}
 		withTestConfig(t, &Config{Sites: []Site{site}})
 		t.Cleanup(func() {
 			backupSchedulers.Delete(site.Name)

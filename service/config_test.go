@@ -394,7 +394,7 @@ sites:
 
 // 回归（OWN-5 本机部署实测）：站点级归一必须发生在 config 加载时并写回
 // config.Sites——此前只在 syncSites goroutine 的局部拷贝上归一，存量配置
-//（未显式写 sync_mode）下 /info 的 PUSH 判定与 /api/sites 的 SYNCMODE 落空
+// （未显式写 sync_mode）下 /info 的 PUSH 判定与 /api/sites 的 SYNCMODE 落空
 func TestReadConfigStringNormalizesSitesInPlace(t *testing.T) {
 	cfg := readConfigString(`
 sites:

@@ -59,7 +59,7 @@ func TestBisyncAutoResyncFallbackE2E(t *testing.T) {
 	// 2. 常态轮（基线完好）应成功
 	site.Pull.Resync = false
 	require.NoError(t, run(site.bisyncOptions("")))
-	assert.False(t, roundRcloneMsgs.sawMissingPriorListings())
+	assert.False(t, roundRcloneMsgs.sawResyncRequired())
 
 	// 3. 删掉 prior listings，模拟被打断的轮次
 	lsts, err := filepath.Glob(filepath.Join(workdir, "*.lst"))
@@ -71,9 +71,9 @@ func TestBisyncAutoResyncFallbackE2E(t *testing.T) {
 
 	runErr := run(site.bisyncOptions(""))
 	require.Error(t, runErr, "基线缺失时常态轮必须失败")
-	assert.True(t, roundRcloneMsgs.sawMissingPriorListings(),
+	assert.True(t, roundRcloneMsgs.sawResyncRequired(),
 		"err 原文是笼统的 aborted，必须能从桥接日志认出基线缺失，实际 err=%v", runErr)
-	assert.True(t, autoResyncNeeded(runErr, nil, roundRcloneMsgs.sawMissingPriorListings()))
+	assert.True(t, autoResyncNeeded(runErr, nil, roundRcloneMsgs.sawResyncRequired()))
 
 	// 4. 兜底轮：Resync=true 重建基线
 	retryOpt := site.bisyncOptions("")
