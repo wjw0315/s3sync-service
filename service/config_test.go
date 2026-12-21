@@ -98,7 +98,8 @@ sites:
 `,
 			true,
 		},
-		// Valid set with not all fields set - some fields are filled in by default values
+		// Valid set with not all fields set — already normalized in place by
+		// readConfigString, so a second setDefaults pass must be a no-op
 		{
 			`
 aws_region: us-east-1
@@ -106,12 +107,14 @@ sites:
 - local_path: /some/local/path
   bucket: test-s3sync-service
 `,
-			false,
+			true,
 		},
 	}
 
 	for _, testSet := range SetDefaultsData {
 		config := readConfigString(testSet.cfgData)
+		// readConfigString 已对 config.Sites 原位归一（OWN-5 回归修正），
+		// 再跑 setDefaults 必须幂等无变化
 		for _, site := range config.Sites {
 			siteOrig := site
 			site.setDefaults(config)
@@ -124,6 +127,19 @@ sites:
 				)
 			}
 		}
+	}
+
+	// 第二用例（极简配置）加载后即完成默认值填充
+	minimal := readConfigString(SetDefaultsData[1].cfgData)
+	site := &minimal.Sites[0]
+	if site.SyncMode != "push" {
+		t.Errorf("极简站点加载后 SyncMode 应推导为 push，得到 %q", site.SyncMode)
+	}
+	if site.StorageClass != "STANDARD" {
+		t.Errorf("极简站点加载后 StorageClass 应为默认 STANDARD，得到 %q", site.StorageClass)
+	}
+	if site.Pull.Interval <= 0 {
+		t.Errorf("极简站点加载后 Pull.Interval 应有默认值，得到 %v", site.Pull.Interval)
 	}
 }
 
@@ -373,5 +389,32 @@ sites:
 	config.Sites[0].Backup.Password = "changed"
 	if oldConfig.Sites[0].SyncMode != "none" || oldConfig.Sites[0].Backup.Password != "pw" {
 		t.Error("Expected the deep copy would be independent of the original")
+	}
+}
+
+// 回归（OWN-5 本机部署实测）：站点级归一必须发生在 config 加载时并写回
+// config.Sites——此前只在 syncSites goroutine 的局部拷贝上归一，存量配置
+//（未显式写 sync_mode）下 /info 的 PUSH 判定与 /api/sites 的 SYNCMODE 落空
+func TestReadConfigStringNormalizesSitesInPlace(t *testing.T) {
+	cfg := readConfigString(`
+sites:
+- name: legacy-vault
+  local_path: /some/local/path
+  bucket: test-s3sync-service
+  pull:
+    enabled: true
+`)
+	if len(cfg.Sites) != 1 {
+		t.Fatalf("应解析出 1 个站点，得到 %d", len(cfg.Sites))
+	}
+	site := cfg.Sites[0]
+	if site.SyncMode != "bisync" {
+		t.Errorf("加载后 SyncMode 应已归一为 bisync，得到 %q", site.SyncMode)
+	}
+	if !site.Pull.Enabled {
+		t.Error("加载后 Pull.Enabled 应保持 true")
+	}
+	if site.Pull.Interval <= 0 {
+		t.Errorf("加载后 Pull.Interval 应有默认值，得到 %v", site.Pull.Interval)
 	}
 }

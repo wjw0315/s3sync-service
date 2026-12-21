@@ -237,7 +237,10 @@ function render() {
   }
   document.querySelector('#pause-chip').hidden = !paused;
   document.querySelector('#toggle-pause').textContent = paused ? '恢复轮询' : '暂停轮询';
-  if (version) document.querySelector('#nav-version').textContent = 'v' + version;
+  if (version) {
+    // ldflags 注入的版本可能已带 v 前缀（如 v1.1.0-own5），避免双 v
+    document.querySelector('#nav-version').textContent = version.startsWith('v') ? version : 'v' + version;
+  }
 
   const body = document.querySelector('#app-body');
   // 动态层（弹窗/toast）整层重建：先清旧节点，避免关闭后 DOM 残留

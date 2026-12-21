@@ -72,6 +72,15 @@ func (cfg *Config) setDefaults() {
 	if cfg.S3OpsRetries == 0 {
 		cfg.S3OpsRetries = 5
 	}
+
+	// 站点级默认值与 sync_mode 推导在此归一写回原切片（OWN-5 部署实测修正）：
+	// 此前只在 syncSites goroutine 的局部拷贝上归一，全局 config.Sites 的
+	// SyncMode 保持 yaml 原值——存量配置（未显式写 sync_mode）下 /info 的
+	// PUSH 判定与 /api/sites 的 SYNCMODE 均落空。归一幂等，启动/reload
+	// 后续的 site.setDefaults 调用变冗余但无害
+	for i := range cfg.Sites {
+		(&cfg.Sites[i]).setDefaults(cfg)
+	}
 }
 
 // DeppCopy the config data
