@@ -479,12 +479,20 @@ func (site *Site) startPullScheduler(parent context.Context) {
 
 			ctx, cancel := context.WithTimeout(parent, timeout)
 			started := time.Now()
+			// 与手动调和轮共用 guard：手动轮进行中则定时轮让路跳过本槽
+			guard := guardFor(&pullGuards, site.Name)
+			if !guard.tryAcquire() {
+				cancel()
+				logger.Warningf("site %s: 手动调和轮进行中，定时轮跳过本槽（slot %s）", site.Name, slot.Format(time.RFC3339))
+				continue
+			}
 			status.Lock()
 			status.Running = true
 			status.LastRun = started.Format(time.RFC3339)
 			status.Unlock()
 			err := site.runBisync(ctx)
 			cancel()
+			guard.release()
 			status.Lock()
 			status.Running = false
 			status.LastDuration = time.Since(started).Round(time.Second).String()

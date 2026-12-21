@@ -410,6 +410,14 @@ func (site *Site) startBackupScheduler(parent context.Context) {
 				logger.Warningf("site %s: 上轮备份未完成，跳过本轮（slot %s）", site.Name, slot.Format(time.RFC3339))
 				continue
 			}
+			status.Unlock()
+			// 与手动备份轮共用 guard：手动轮进行中则定时轮让路跳过本槽
+			guard := guardFor(&backupGuards, site.Name)
+			if !guard.tryAcquire() {
+				logger.Warningf("site %s: 手动备份轮进行中，定时轮跳过本槽（slot %s）", site.Name, slot.Format(time.RFC3339))
+				continue
+			}
+			status.Lock()
 			status.Running = true
 			status.LastRun = time.Now().Format(time.RFC3339)
 			status.Unlock()
@@ -418,6 +426,7 @@ func (site *Site) startBackupScheduler(parent context.Context) {
 			started := time.Now()
 			sid, err := site.runBackupCycle(ctx)
 			cancel()
+			guard.release()
 			status.Lock()
 			status.Running = false
 			status.LastDuration = time.Since(started).Round(time.Second).String()

@@ -62,6 +62,7 @@ func TestInfoHandler(t *testing.T) {
 		config.UploadWorkers,
 		config.ChecksumWorkers,
 		config.LogLevel,
+		nil, // PUSH：测试配置未启用实时上传通路
 		nil, // PULL：测试配置未启用反向通路
 		nil, // BACKUP：测试配置未启用备份
 	})

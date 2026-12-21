@@ -248,6 +248,8 @@ func stopWorkers(config *Config, siteStopperChan chan<- bool,
 	uploadStopperChan chan<- bool, checksumStopperChan chan<- bool,
 ) {
 	logger.Debugln("sending stop signal to all site watchers")
+	// 手动推送注册随旧配置一并失效（OWN-5）：reload 后由新 syncSites 重新注册
+	ClearPushTriggers(config)
 	for range config.Sites {
 		siteStopperChan <- true
 	}
@@ -362,6 +364,17 @@ func syncSites(config *Config, uploadCh chan<- UploadCFG,
 					<-siteStopperChan
 					wg.Done()
 				}()
+			}
+			// 手动推送通路（OWN-5）：一轮扫描上传复用初始扫描同路径与启动期通道
+			if caps.watch && caps.initialWalk {
+				RegisterPushTrigger(site.Name, func() error {
+					awsItems, err := site.getAwsS3ItemMap()
+					if err != nil {
+						return err
+					}
+					FilePathWalkDir(&site, awsItems, uploadCh, checksumCh)
+					return nil
+				})
 			}
 			// 反向调和通路（bisync）：同进程错峰调度（ADR-0001~0005）
 			if caps.pull {

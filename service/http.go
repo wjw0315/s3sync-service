@@ -39,8 +39,30 @@ type InfoResponse struct {
 	UPLOADWORKERS   int
 	CHECKSUMWORKERS int
 	LOGLEVEL        string
+	PUSH            map[string]PushStatusSnapshot
 	PULL            map[string]PullStatusSnapshot
 	BACKUP          map[string]BackupStatusSnapshot
+}
+
+// SiteView 是站点配置的脱敏视图（OWN-5）：只含页面展示字段，
+// 绝不含 access_key / secret_access_key / backup.password。
+type SiteView struct {
+	NAME          string
+	SYNCMODE      string
+	BUCKET        string
+	BUCKETPATH    string
+	LOCALPATH     string
+	RETIREDELETED bool
+	RETENTION     *RetentionConfig
+	PUSH          *PushStatusSnapshot
+	PULL          *PullStatusSnapshot
+	BACKUP        *BackupStatusSnapshot
+}
+
+// SitesResponse defines the sanitized sites view response
+type SitesResponse struct {
+	VERSION string
+	SITES   []SiteView
 }
 
 // ReloadResponse defines info response data
@@ -136,6 +158,10 @@ func httpServer(httpPort int, reloaderChan chan<- bool) {
 	mux.HandleFunc("/healthz", handlerWrapper(infoHandler))
 	mux.HandleFunc("/info", handlerWrapper(infoHandler))
 	mux.HandleFunc("/reload", handlerWrapper(reloadHandler.handler))
+	mux.HandleFunc("GET /api/sites", handlerWrapper(sitesHandler))
+	mux.HandleFunc("POST /api/sites/{name}/push", handlerWrapper(manualPushHandler))
+	mux.HandleFunc("POST /api/sites/{name}/pull", handlerWrapper(manualPullHandler))
+	mux.HandleFunc("POST /api/sites/{name}/backup", handlerWrapper(manualBackupHandler))
 	logger.Fatalln(http.ListenAndServe(fmt.Sprintf(":%d", httpPort), mux))
 }
 
@@ -145,11 +171,18 @@ func infoHandler(res http.ResponseWriter, req *http.Request) {
 	var js []byte
 
 	// 持锁快照后再序列化：调度 goroutine 会并发写这些字段
+	pushes := make(map[string]PushStatusSnapshot)
 	pulls := make(map[string]PullStatusSnapshot)
 	for _, site := range config.Sites {
+		if site.SyncMode == "push" || site.SyncMode == "bisync" {
+			pushes[site.Name] = GetPushStatus(site.Name).snapshot()
+		}
 		if site.Pull.Enabled {
 			pulls[site.Name] = GetPullStatus(site.Name).snapshot()
 		}
+	}
+	if len(pushes) == 0 {
+		pushes = nil
 	}
 	if len(pulls) == 0 {
 		pulls = nil
@@ -174,6 +207,7 @@ func infoHandler(res http.ResponseWriter, req *http.Request) {
 		config.UploadWorkers,
 		config.ChecksumWorkers,
 		config.LogLevel,
+		pushes,
 		pulls,
 		backups,
 	}
@@ -188,4 +222,100 @@ func infoHandler(res http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		logger.Errorln(err)
 	}
+}
+
+// findSite 按名称查站点，返回切片元素指针（reload 换 config 后旧指针随手动轮自然结束）
+func findSite(name string) *Site {
+	for i := range config.Sites {
+		if config.Sites[i].Name == name {
+			return &config.Sites[i]
+		}
+	}
+	return nil
+}
+
+// sitesHandler 站点脱敏配置视图（OWN-5）：页面展示字段 + 各通路状态，
+// 密钥类字段（access_key/secret_access_key/backup.password）永不出现在响应里
+func sitesHandler(res http.ResponseWriter, req *http.Request) {
+	sites := make([]SiteView, 0, len(config.Sites))
+	for i := range config.Sites {
+		site := &config.Sites[i]
+		view := SiteView{
+			NAME:          site.Name,
+			SYNCMODE:      site.SyncMode,
+			BUCKET:        site.Bucket,
+			BUCKETPATH:    site.BucketPath,
+			LOCALPATH:     site.LocalPath,
+			RETIREDELETED: site.RetireDeleted,
+		}
+		if site.Backup.Enabled {
+			retention := site.Backup.Retention
+			view.RETENTION = &retention
+			backup := GetBackupStatus(site.Name).snapshot()
+			view.BACKUP = &backup
+		}
+		if site.SyncMode == "push" || site.SyncMode == "bisync" {
+			push := GetPushStatus(site.Name).snapshot()
+			view.PUSH = &push
+		}
+		if site.Pull.Enabled {
+			pull := GetPullStatus(site.Name).snapshot()
+			view.PULL = &pull
+		}
+		sites = append(sites, view)
+	}
+	out, err := json.Marshal(SitesResponse{VERSION: version, SITES: sites})
+	if err != nil {
+		http.Error(res, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	res.WriteHeader(http.StatusOK)
+	if _, err := res.Write(out); err != nil {
+		logger.Errorln(err)
+	}
+}
+
+// writeTriggerResult 统一手动触发响应：202 受理 / 409 已有轮在跑
+func writeTriggerResult(res http.ResponseWriter, ok bool, conflictMsg string) {
+	if !ok {
+		out, _ := json.Marshal(map[string]string{"error": conflictMsg})
+		res.WriteHeader(http.StatusConflict)
+		_, _ = res.Write(out)
+		return
+	}
+	out, _ := json.Marshal(map[string]string{"status": "triggered"})
+	res.WriteHeader(http.StatusAccepted)
+	if _, err := res.Write(out); err != nil {
+		logger.Errorln(err)
+	}
+}
+
+// manualPushHandler 手动触发一轮扫描上传（复用实时上传通路）
+func manualPushHandler(res http.ResponseWriter, req *http.Request) {
+	site := findSite(req.PathValue("name"))
+	if site == nil || (site.SyncMode != "push" && site.SyncMode != "bisync") {
+		http.Error(res, "site not found or push not available", http.StatusNotFound)
+		return
+	}
+	writeTriggerResult(res, TryStartManualPush(site), "推送已在进行中，本次未触发")
+}
+
+// manualPullHandler 手动触发一轮双向调和（与定时轮互斥）
+func manualPullHandler(res http.ResponseWriter, req *http.Request) {
+	site := findSite(req.PathValue("name"))
+	if site == nil || !site.Pull.Enabled {
+		http.Error(res, "site not found or pull not available", http.StatusNotFound)
+		return
+	}
+	writeTriggerResult(res, TryStartManualPull(site), "调和已在进行中，本次未触发")
+}
+
+// manualBackupHandler 手动触发一轮备份（与定时轮互斥）
+func manualBackupHandler(res http.ResponseWriter, req *http.Request) {
+	site := findSite(req.PathValue("name"))
+	if site == nil || !site.Backup.Enabled {
+		http.Error(res, "site not found or backup not available", http.StatusNotFound)
+		return
+	}
+	writeTriggerResult(res, TryStartManualBackup(site), "备份已在进行中，本次未触发")
 }
