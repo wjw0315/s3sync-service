@@ -291,8 +291,23 @@ func writeTriggerResult(res http.ResponseWriter, ok bool, conflictMsg string) {
 	}
 }
 
+// requireTriggerHeader CSRF 防护（OWN-5）：触发类 POST 必须带自定义头
+// X-Requested-With。跨站 simple request 不能携带自定义头（携带即触发
+// CORS preflight，被浏览器拦截），控制台页面同源 fetch 显式带上该头。
+// 非浏览器客户端（curl 等）加 -H 同样可用。
+func requireTriggerHeader(res http.ResponseWriter, req *http.Request) bool {
+	if req.Header.Get("X-Requested-With") == "" {
+		http.Error(res, "missing X-Requested-With header", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 // manualPushHandler 手动触发一轮扫描上传（复用实时上传通路）
 func manualPushHandler(res http.ResponseWriter, req *http.Request) {
+	if !requireTriggerHeader(res, req) {
+		return
+	}
 	site := findSite(req.PathValue("name"))
 	if site == nil || (site.SyncMode != "push" && site.SyncMode != "bisync") {
 		http.Error(res, "site not found or push not available", http.StatusNotFound)
@@ -303,6 +318,9 @@ func manualPushHandler(res http.ResponseWriter, req *http.Request) {
 
 // manualPullHandler 手动触发一轮双向调和（与定时轮互斥）
 func manualPullHandler(res http.ResponseWriter, req *http.Request) {
+	if !requireTriggerHeader(res, req) {
+		return
+	}
 	site := findSite(req.PathValue("name"))
 	if site == nil || !site.Pull.Enabled {
 		http.Error(res, "site not found or pull not available", http.StatusNotFound)
@@ -313,6 +331,9 @@ func manualPullHandler(res http.ResponseWriter, req *http.Request) {
 
 // manualBackupHandler 手动触发一轮备份（与定时轮互斥）
 func manualBackupHandler(res http.ResponseWriter, req *http.Request) {
+	if !requireTriggerHeader(res, req) {
+		return
+	}
 	site := findSite(req.PathValue("name"))
 	if site == nil || !site.Backup.Enabled {
 		http.Error(res, "site not found or backup not available", http.StatusNotFound)

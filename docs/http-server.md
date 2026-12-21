@@ -31,6 +31,14 @@ The HTTP server is started by default and listens for port `8090`, which can be 
 | `/api/sites/{name}/pull` | `202`/`409` | Manually trigger one bisync reconciliation round (mutually exclusive with the scheduled round). `404` if pull is not enabled, `409` if busy. |
 | `/api/sites/{name}/backup` | `202`/`409` | Manually trigger one backup cycle (snapshot + retention cleanup). `404` if backup is not enabled, `409` if busy. |
 
+Trigger endpoints require an `X-Requested-With` request header (`403` otherwise):
+a cross-site "simple request" cannot carry a custom header (adding one forces a CORS
+preflight, which the attacker cannot answer), so this blocks silent cross-origin
+triggers of cost-incurring or data-mutating rounds. The embedded console sends the
+header on every trigger; CLI clients add `-H "X-Requested-With: console"`.
+The HTTP server has no authentication by design — bind it to a trusted network
+or put an authenticating proxy in front (same threat boundary as `GET /reload`).
+
 ### Web console
 
 The console at `/` is a single embedded HTML file (no external assets, works offline).

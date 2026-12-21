@@ -269,10 +269,7 @@ func TestConsoleHandler(t *testing.T) {
 	defer func() { config = origConfig }()
 
 	reloadChan := make(chan bool, 1)
-	go func() {
-		for range reloadChan {
-		}
-	}()
+	close(reloadChan) // 已关闭：将来若有 handler 误用会立刻暴露，drainer 无需泄漏 goroutine
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", handlerWrapper(infoHandler))
 	mux.HandleFunc("/info", handlerWrapper(infoHandler))

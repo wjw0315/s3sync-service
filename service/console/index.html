@@ -188,7 +188,7 @@ let pollTimer = null;
 let toastTimer = null;
 let dialog = null;         // { site: SiteView, action: 'push'|'pull'|'backup' }
 let toast = null;          // { kind: 'ok'|'fail'|'busy', text }
-const pending = new Map(); // 触发等待确认：siteName+action -> { prevSnapshot, since }
+const pending = new Map(); // 触发等待确认：site.NAME -> { action -> { prev, since } }（站点名可含任意字符，不用拼 key）
 
 /* ── 文案 ── */
 const dialogCopy = {
@@ -279,14 +279,15 @@ function pathRow(action, snap, runningHere) {
   row.style.setProperty('--path-color', pathColor[action]);
   let state = 'ok';
   let meta = '等待首轮';
+  // 判定顺序：进行中的轮优先于上轮错误残留
   if (runningHere || snap.Running) state = 'running';
-  if (snap.LastError) { state = 'error'; meta = '上次失败 · ' + (hhmm(snap.LastRun) || '—'); }
+  else if (snap.LastError) { state = 'error'; meta = '上次失败 · ' + (hhmm(snap.LastRun) || '—'); }
   else if (snap.LastRun) {
     meta = action === 'backup' && snap.LastSnapshotID
       ? '快照 ' + shortId(snap.LastSnapshotID) + ' · ' + hhmm(snap.LastRun)
       : '上次' + pathLabel[action] + ' ' + hhmm(snap.LastRun);
   }
-  if (runningHere) meta = '进行中…';
+  if (runningHere || snap.Running) meta = '进行中…';
   row.dataset.state = state;
   row.append(el('span', 'path-name', pathLabel[action]), el('span', 'path-track'),
     el('span', 'path-meta' + (state === 'error' ? ' is-error' : ''), meta));
@@ -295,8 +296,8 @@ function pathRow(action, snap, runningHere) {
 
 function siteCard(site) {
   const card = el('article', 'card');
-  const busyActions = [...pending.keys()].filter(k => k.startsWith(site.NAME + '|'));
-  if (busyActions.length) card.classList.add('is-busy');
+  const busySlots = pending.get(site.NAME) || null;
+  if (busySlots && Object.keys(busySlots).length) card.classList.add('is-busy');
 
   const head = el('div', 'card-head');
   head.append(el('span', 'site-name', site.NAME),
@@ -315,7 +316,7 @@ function siteCard(site) {
     mid.style.display = 'grid';
     mid.style.gap = '6px';
     for (const [action, snap] of rows) {
-      const runningHere = [...pending.keys()].some(k => k === site.NAME + '|' + action);
+      const runningHere = !!(busySlots && busySlots[action]);
       mid.append(pathRow(action, snap, runningHere));
     }
     circuit.append(mid, el('span', 'node', 'OSS'));
@@ -343,7 +344,7 @@ function siteCard(site) {
   const canBackup = !!site.BACKUP;
   if (canPush || canBackup) {
     const actions = el('div', 'actions');
-    const busy = k => pending.has(site.NAME + '|' + k);
+    const busy = k => !!(busySlots && busySlots[k]);
     if (canPush) {
       const push = el('button', '', busy('push') ? '推送中…' : '推送');
       push.disabled = busy('push');
@@ -415,11 +416,12 @@ function openDialog(site, action) {
 }
 
 async function trigger(site, action) {
-  const key = site.NAME + '|' + action;
   const prev = snapshotOf(site, action);
   let resp;
   try {
-    resp = await fetch('/api/sites/' + encodeURIComponent(site.NAME) + '/' + action, { method: 'POST' });
+    // X-Requested-With：服务端触发端点要求该头（CSRF 防护，强制 preflight）
+    resp = await fetch('/api/sites/' + encodeURIComponent(site.NAME) + '/' + action,
+      { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
   } catch (err) {
     showToast('fail', '触发失败：无法连接服务');
     return;
@@ -432,25 +434,33 @@ async function trigger(site, action) {
     showToast('fail', '触发失败：HTTP ' + resp.status);
     return;
   }
-  pending.set(key, { prev: prev ? { LastRun: prev.LastRun } : { LastRun: '' }, since: Date.now() });
+  let slots = pending.get(site.NAME);
+  if (!slots) {
+    slots = {};
+    pending.set(site.NAME, slots);
+  }
+  slots[action] = { prev: prev ? { LastRun: prev.LastRun } : { LastRun: '' }, since: Date.now() };
   render();
 }
 
 /* pending 轮到收尾：对应通路 Running 回落且 LastRun 前进 → 完成/失败 toast */
 function settlePending() {
-  for (const [key, p] of [...pending.entries()]) {
-    const [siteName, action] = key.split('|');
+  for (const [siteName, slots] of [...pending.entries()]) {
     const site = sites.find(s => s.NAME === siteName);
-    const snap = site ? snapshotOf(site, action) : null;
-    if (!snap) { pending.delete(key); continue; }
-    if (snap.Running) continue;
-    if (snap.LastRun && snap.LastRun !== p.prev.LastRun) {
-      pending.delete(key);
-      if (snap.LastError) showToast('fail', failCopy[action] + '：' + snap.LastError);
-      else showToast('ok', okCopy[action]);
-    } else if (Date.now() - p.since > 10 * 60 * 1000) {
-      pending.delete(key);
+    for (const action of Object.keys(slots)) {
+      const p = slots[action];
+      const snap = site ? snapshotOf(site, action) : null;
+      if (!snap) { delete slots[action]; continue; }
+      if (snap.Running) continue;
+      if (snap.LastRun && snap.LastRun !== p.prev.LastRun) {
+        delete slots[action];
+        if (snap.LastError) showToast('fail', failCopy[action] + '：' + snap.LastError);
+        else showToast('ok', okCopy[action]);
+      } else if (Date.now() - p.since > 10 * 60 * 1000) {
+        delete slots[action];
+      }
     }
+    if (!Object.keys(slots).length) pending.delete(siteName);
   }
 }
 

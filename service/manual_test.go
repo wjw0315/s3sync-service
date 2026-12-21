@@ -23,6 +23,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +58,8 @@ func triggerPost(t *testing.T, path, name string) *httptest.ResponseRecorder {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 触发端点要求 X-Requested-With（CSRF 防护），与控制台页面 fetch 一致
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	req.SetPathValue("name", name)
 	rr := httptest.NewRecorder()
 	handlerMap := map[string]http.HandlerFunc{
@@ -135,6 +139,18 @@ func TestManualPushHandler(t *testing.T) {
 			GetPushStatus("push-site").snapshot().LastRun != ""
 	})
 
+	// 缺 X-Requested-With 头（跨站 simple request 形态）→ 403，不触发
+	noHeader, err := http.NewRequest("POST", "/api/sites/x/push", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noHeader.SetPathValue("name", "push-site")
+	noHeaderRR := httptest.NewRecorder()
+	manualPushHandler(noHeaderRR, noHeader)
+	if noHeaderRR.Code != http.StatusForbidden {
+		t.Errorf("无 X-Requested-With 头应 403，得到 %d", noHeaderRR.Code)
+	}
+
 	// sync_mode=none → 404；未知站点 → 404
 	if rr := triggerPost(t, "/api/sites/x/push", "none-site"); rr.Code != http.StatusNotFound {
 		t.Errorf("sync_mode=none 触发推送应 404，得到 %d", rr.Code)
@@ -185,13 +201,21 @@ func TestManualPullHandlerConflict(t *testing.T) {
 	})
 	// 上面 tryAcquire 占住了 guard，为下一条断言放掉
 	guardFor(&pullGuards, "pull-site").release()
-	// 换非阻塞 fake：重触发的后台 goroutine 必须立即结束，不能落到真 runBisync
-	manualPullRun = func(site *Site, ctx context.Context) error { return nil }
+	// 换非阻塞 fake：重触发的后台 goroutine 必须立即结束，不能落到真 runBisync。
+	// fake 用 channel 自证已被执行（读 manualPullRun 发生在 goroutine 进入
+	// TryStartManualPull 时）：done 关闭后 cleanup 改写 manualPullRun 才无竞态
+	manualPullRunDone := make(chan struct{})
+	manualPullRun = func(site *Site, ctx context.Context) error {
+		defer close(manualPullRunDone)
+		return nil
+	}
 	if rr := triggerPost(t, "/api/sites/x/pull", "pull-site"); rr.Code != http.StatusAccepted {
 		t.Errorf("重试触发应 202，得到 %d", rr.Code)
 	}
-	waitForCondition(t, "重试轮收尾", func() bool {
-		return !GetPullStatus("pull-site").snapshot().Running
+	<-manualPullRunDone
+	waitForCondition(t, "重试轮收尾记录时间", func() bool {
+		snap := GetPullStatus("pull-site").snapshot()
+		return !snap.Running && snap.LastRun != ""
 	})
 }
 
@@ -315,4 +339,75 @@ func TestInfoHandlerIncludesPush(t *testing.T) {
 	if !ok || !snap.Running {
 		t.Errorf("/info PUSH 快照缺失或状态不符: %+v", parsed.PUSH)
 	}
+}
+
+// TestScheduledRunSkipsWhenManualGuardHeld 手动轮占住 guard 时，
+// pull/backup 定时轮必须让路跳槽：不执行轮体（LastRun/LastError 恒空），
+// 调度器本身存活（NextRun 持续排槽）
+func TestScheduledRunSkipsWhenManualGuardHeld(t *testing.T) {
+	// 假 restic：可执行、立即退出，只为通过 startBackupScheduler 的 LookPath 前置检查
+	binDir := t.TempDir()
+	resticBin := filepath.Join(binDir, "restic")
+	if err := os.WriteFile(resticBin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("pull", func(t *testing.T) {
+		site := Site{Name: "sched-pull", SyncMode: "bisync", Bucket: "b", LocalPath: "/tmp/sched-pull",
+			Pull: PullConfig{Enabled: true, Interval: time.Second}}
+		withTestConfig(t, &Config{Sites: []Site{site}})
+		t.Cleanup(func() {
+			pullSchedulers.Delete(site.Name)
+			pullStatuses.Delete(site.Name)
+			pullGuards.Delete(site.Name)
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		guard := guardFor(&pullGuards, site.Name)
+		if !guard.tryAcquire() {
+			t.Fatal("占 guard 失败")
+		}
+		t.Cleanup(guard.release)
+
+		go site.startPullScheduler(ctx)
+		waitForCondition(t, "调度器排槽", func() bool {
+			return GetPullStatus(site.Name).snapshot().NextRun != ""
+		})
+		// interval=1s：再等 1.3s 保证至少跨过一个真实槽位
+		time.Sleep(1300 * time.Millisecond)
+		snap := GetPullStatus(site.Name).snapshot()
+		if snap.LastRun != "" || snap.LastError != "" {
+			t.Fatalf("guard 被占时定时轮不应执行轮体: %+v", snap)
+		}
+	})
+
+	t.Run("backup", func(t *testing.T) {
+		site := Site{Name: "sched-backup", SyncMode: "push", Bucket: "b", LocalPath: "/tmp/sched-backup",
+			Backup: BackupConfig{Enabled: true, RepoBucket: "repo", Password: "p",
+				ResticPath: resticBin, Interval: time.Second,
+				Retention:  RetentionConfig{KeepDaily: 7}}}
+		withTestConfig(t, &Config{Sites: []Site{site}})
+		t.Cleanup(func() {
+			backupSchedulers.Delete(site.Name)
+			backupStatuses.Delete(site.Name)
+			backupGuards.Delete(site.Name)
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		guard := guardFor(&backupGuards, site.Name)
+		if !guard.tryAcquire() {
+			t.Fatal("占 guard 失败")
+		}
+		t.Cleanup(guard.release)
+
+		go site.startBackupScheduler(ctx)
+		waitForCondition(t, "调度器排槽", func() bool {
+			return GetBackupStatus(site.Name).snapshot().NextRun != ""
+		})
+		time.Sleep(1300 * time.Millisecond)
+		snap := GetBackupStatus(site.Name).snapshot()
+		if snap.LastRun != "" || snap.LastError != "" {
+			t.Fatalf("guard 被占时定时轮不应执行轮体: %+v", snap)
+		}
+	})
 }
